@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>دفترچه</title>
+<meta name="theme-color" content="#2c4a8c">
+<link rel="manifest" href="/manifest.json">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="دفترچه">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Aref+Ruqaa:wght@400;700&family=Vazirmatn:wght@300;400;500;700&display=swap">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+
+<header class="bar" id="bar">
+  <div class="bar-in">
+    <div class="dt"><b id="dt"></b><span id="cn"></span></div>
+    <button class="rb" id="sb" aria-label="جستجو"><svg class="ic" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/></svg></button>
+    <button class="rb" id="mb" aria-label="منو"><svg class="ic" viewBox="0 0 24 24"><path d="M5 7h14M5 12h14M5 17h14"/></svg></button>
+    <button class="rb lk" data-lock aria-label="قفل کن و خارج شو"><svg class="ic" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="9" rx="3"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg></button>
+  </div>
+  <div class="sf"><input id="q" type="search" placeholder="جستجو در عنوان، متن و برچسب"><div class="fl" id="fl"></div></div>
+</header>
+
+<ul class="list" id="list"></ul>
+
+<div class="ver" id="ver" hidden>دفترچه · نسخه <span id="vernum"></span></div>
+
+<div class="fab-wrap" id="fw">
+  <div class="acts">
+    <button class="act" data-new="text"><svg class="ic" viewBox="0 0 24 24"><path d="M5 7h14M5 12h14M5 17h8"/></svg>متن</button>
+    <button class="act" data-new="list"><svg class="ic" viewBox="0 0 24 24"><path d="m4 7 2 2 3-4M4 17l2 2 3-4M13 8h7M13 18h7"/></svg>چک‌لیست</button>
+    <button class="act" data-new="sketch"><svg class="ic" viewBox="0 0 24 24"><path d="M4 20l1-4L16 5l3 3L8 19z"/></svg>قلم</button>
+  </div>
+  <button class="fab" id="fab" aria-label="یادداشت جدید" aria-expanded="false"><svg class="ic" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
+</div>
+
+<section class="ed" id="ed" aria-label="ویرایش یادداشت">
+  <div class="ebar">
+    <button class="rb" id="bk" aria-label="بازگشت"><svg class="ic" viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg></button>
+    <span class="live-dot" id="ldot" hidden title="لایو روشن است"></span>
+    <button class="cnt tc" id="ct" aria-label="تغییر عنوان یادداشت"></button>
+    <input class="ti" id="ti" dir="rtl" hidden maxlength="120" enterkeyhint="done" aria-label="عنوان یادداشت">
+    <button class="rb" id="mo" aria-label="گزینه‌ها"><svg class="ic" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.3"/><circle cx="12" cy="12" r="1.3"/><circle cx="19" cy="12" r="1.3"/></svg></button>
+    <button class="rb bl" id="bl" aria-label="یادآوری"><svg class="ic" viewBox="0 0 24 24"><path d="M6 17V11a6 6 0 0 1 12 0v6l1.5 2h-15zM10 21h4"/></svg></button>
+    <button class="rb pb" id="ep" aria-label="سنجاق"></button>
+    <button class="rb lk" data-lock aria-label="قفل کن و خارج شو"><svg class="ic" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="9" rx="3"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg></button>
+  </div>
+  <div class="stage" id="stage"><div id="pages"></div></div>
+</section>
+
+<section class="rs" id="rs" aria-label="یادآوری">
+  <div class="bd" id="rbd"></div>
+  <div class="pn">
+    <h3>یادآوری</h3>
+    <div class="qk" id="qk">
+      <button data-m="3">۳ دقیقه</button>
+      <button data-m="5">۵ دقیقه</button>
+      <button data-m="10">۱۰ دقیقه</button>
+      <button data-m="60">۱ ساعت</button>
+      <button data-m="tom">فردا ۹ صبح</button>
+    </div>
+    <div class="jdt"><select id="rjd"></select><input type="time" id="rjt" value="09:00"></div>
+    <input type="hidden" id="rv">
+    <select id="rr">
+      <option value="none">تکرار نشود</option>
+      <option value="daily">هر روز</option>
+      <option value="weekly">هر هفته</option>
+      <option value="monthly">هر ماه</option>
+    </select>
+    <button class="tst" id="tst" type="button">فعال‌سازی و آزمایش نوتیفیکیشن</button>
+    <div class="ac"><button class="no" id="rx">حذف یادآوری</button><button class="ok" id="rok">ذخیره</button></div>
+  </div>
+</section>
+
+<input type="file" id="fi" multiple hidden>
+<input type="file" id="fc" accept="image/*" capture="environment" hidden>
+<input type="file" id="fz" accept=".zip" hidden>
+
+<section class="rs" id="ms" aria-label="منو"><div class="bd"></div><div class="pn">
+  <button class="mi" id="mrem"><svg class="ic" viewBox="0 0 24 24"><path d="M6 17V11a6 6 0 0 1 12 0v6l1.5 2h-15zM10 21h4"/></svg>یادآوری‌ها<em id="mremc"></em></button>
+  <button class="mi" id="mtr"><svg class="ic" viewBox="0 0 24 24"><path d="M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12"/></svg>سطل زباله</button>
+  <button class="mi" id="mth"><svg class="ic" viewBox="0 0 24 24"><path d="M20 14A8 8 0 0 1 10 4a8 8 0 1 0 10 10z"/></svg>تم<em id="mthv"></em></button>
+  <button class="mi" id="mbio" type="button" aria-pressed="false"><svg class="ic" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="9" rx="3"/><path d="M8 11V8a4 4 0 0 1 8 0v3M12 15v2"/></svg>اثر انگشت / Face ID<em id="mbiov">خاموش</em></button>
+  <a class="mi" href="/api/export" download><svg class="ic" viewBox="0 0 24 24"><path d="M12 4v11m-5-4 5 5 5-5M5 20h14"/></svg>دانلود بکاپ (ZIP)</a>
+  <button class="mi" id="mim"><svg class="ic" viewBox="0 0 24 24"><path d="M12 20V9m-5 4 5-5 5 5M5 4h14"/></svg>بازیابی از بکاپ</button>
+</div></section>
+
+<section class="rs" id="dts" aria-label="تاریخ و ساعت"><div class="bd"></div><div class="pn">
+  <h3>درج تاریخ و ساعت</h3>
+  <div class="seg"><button id="dsj">شمسی</button><button id="dsg">میلادی</button></div>
+  <div class="dtl" id="dtl"></div>
+</div></section>
+
+<section class="rs" id="os" aria-label="گزینه‌های یادداشت"><div class="bd"></div><div class="pn">
+  <h3>رنگ یادداشت</h3>
+  <div class="cp" id="ocp"></div>
+  <h3>رنگ قلم</h3>
+  <div class="cp" id="oip"></div>
+  <h3>همگامی زنده</h3>
+  <button class="mi" id="olive" type="button" aria-pressed="false"><svg class="ic" viewBox="0 0 24 24"><path d="M20 12a8 8 0 0 1-14 5M4 12a8 8 0 0 1 14-5M4 7v5h5M20 17v-5h-5"/></svg>لایو<em id="olivev"></em></button>
+  <h3>برچسب‌ها</h3>
+  <div class="tg" id="otg"></div>
+  <input id="oti" placeholder="برچسب جدید، بعد Enter" enterkeyhint="done">
+  <div class="tg" id="osg"></div>
+  <div class="ac"><button class="no" id="ocopy">کپی متن</button><button class="no" id="oclr">حذف انجام‌شده‌ها</button></div>
+  <h3>صفحه‌ها</h3>
+  <div class="ac"><button class="no" id="oap">صفحه‌ی متن جدید</button><button class="no" id="oai">صفحه‌ی قلم جدید</button></div>
+  <button class="no" id="odp">حذف این صفحه</button>
+  <button class="dl" id="odel">انتقال به سطل زباله</button>
+</div></section>
+
+<section class="pg" id="pgr" aria-label="یادآوری‌ها">
+  <div class="pbar"><button class="rb" data-back aria-label="بازگشت"><svg class="ic" viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg></button><h3>یادآوری‌ها</h3></div>
+  <ul class="pl" id="rpl"></ul>
+</section>
+<section class="pg" id="pgt" aria-label="سطل زباله">
+  <div class="pbar"><button class="rb" data-back aria-label="بازگشت"><svg class="ic" viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg></button><h3>سطل زباله</h3><button class="sm" id="tem">خالی کردن</button></div>
+  <ul class="pl" id="tpl"></ul>
+</section>
+<section class="vw" id="vw" aria-label="پیوست">
+  <div class="vbar">
+    <button class="rb" id="vc" aria-label="بستن"><svg class="ic" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+    <div class="cnt" id="vt"></div>
+    <a class="rb" id="vd" aria-label="دانلود"><svg class="ic" viewBox="0 0 24 24"><path d="M12 4v11m-5-4 5 5 5-5M5 20h14"/></svg></a>
+    <button class="rb tr" id="vx" aria-label="حذف"><svg class="ic" viewBox="0 0 24 24"><path d="M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12"/></svg></button>
+  </div>
+  <div class="vs" id="vs"></div>
+  <button class="vn vpv" id="vp" aria-label="قبلی"><svg class="ic" viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg></button>
+  <button class="vn vnx" id="vnx" aria-label="بعدی"><svg class="ic" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
+</section>
+
+<div class="upbar" id="upbar" hidden><span>نسخه جدید اومده</span><button id="upgo">آپدیت</button><button class="upx" id="upx" aria-label="بستن">×</button></div>
+<section class="qr" id="qr" aria-label="اسکن QR">
+  <div class="qrbar"><button class="rb" id="qrc" aria-label="بستن"><svg class="ic" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button><div class="cnt">اسکن QR</div></div>
+  <video id="qrv" playsinline muted></video>
+  <div class="qrframe"></div><div class="qrtip">دوربین را روی کد QR بگیر</div>
+</section>
+
+<div class="toast" id="toast" role="status"></div>
+
+<section class="gate on" id="gate" aria-label="ورود">
+  <h2>دفترچه</h2>
+  <form id="lf">
+    <input id="pw" type="password" autocomplete="current-password" placeholder="رمز" required>
+    <button class="go" id="go" type="submit">ورود</button>
+    <small id="ge" role="alert"></small>
+    <button class="go" id="bio" type="button" style="margin-top:8px"><svg class="ic" viewBox="0 0 24 24"><path d="M12 22c4.97 0 9-4.03 9-9s-4.03-9-9-9c-4.97 0-9 4.03-9 9 0 1.61.41 3.14 1.11 4.5V22c0 .55.45 1 1 1h1c.55 0 1-.45 1-1v-2.3c.7-1.36 1.11-2.89 1.11-4.5 0-4.97-4.03-9-9-9s-9 4.03-9 9c0 1.61.41 3.14 1.11 4.5V22c0 .55.45 1 1 1h1c.55 0 1-.45 1-1v-2.3c.7-1.36 1.11-2.89 1.11-4.5 0-4.97-4.03-9-9-9S3 10.22 3 15.19 7.03 22 12 22"/><path d="M12 17a2 2 0 1 0 0-4 2 2 0 0 0 0 4z"/></svg>اثر انگشت / Face ID</button>
+    <p>بعد از ورود، این دستگاه تا وقتی قفل نکنی باز می‌ماند.</p>
+  </form>
+</section>
+
+<script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js"></script>
+<script src="/app.js"></script>
+</body>
+</html>

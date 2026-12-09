@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>دفترچه</title>
+<meta name="theme-color" content="#2c4a8c">
+<link rel="manifest" href="/manifest.json">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Aref+Ruqaa:wght@400;700&family=Vazirmatn:wght@300;400;500;700&display=swap">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+
+<header class="bar" id="bar">
+  <div class="bar-in">
+    <div class="dt"><b id="dt"></b><span id="cn"></span></div>
+    <button class="rb" id="sb" aria-label="جستجو"><svg class="ic" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/></svg></button>
+    <button class="rb lk" data-lock aria-label="قفل کن و خارج شو"><svg class="ic" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="9" rx="3"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg></button>
+  </div>
+  <div class="sf"><input id="q" type="search" placeholder="جستجو در عنوان و متن"></div>
+</header>
+
+<ul class="list" id="list"></ul>
+
+<div class="fab-wrap" id="fw">
+  <div class="acts">
+    <button class="act" data-new="text"><svg class="ic" viewBox="0 0 24 24"><path d="M5 7h14M5 12h14M5 17h8"/></svg>متن</button>
+    <button class="act" data-new="list"><svg class="ic" viewBox="0 0 24 24"><path d="m4 7 2 2 3-4M4 17l2 2 3-4M13 8h7M13 18h7"/></svg>چک‌لیست</button>
+  </div>
+  <button class="fab" id="fab" aria-label="یادداشت جدید" aria-expanded="false"><svg class="ic" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
+</div>
+
+<section class="ed" id="ed" aria-label="ویرایش یادداشت">
+  <div class="ebar">
+    <button class="rb" id="bk" aria-label="بازگشت"><svg class="ic" viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg></button>
+    <div class="cnt" id="ct"></div>
+    <button class="rb tr" id="tr" aria-label="حذف"><svg class="ic" viewBox="0 0 24 24"><path d="M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12"/></svg></button>
+    <button class="rb bl" id="bl" aria-label="یادآوری"><svg class="ic" viewBox="0 0 24 24"><path d="M6 17V11a6 6 0 0 1 12 0v6l1.5 2h-15zM10 21h4"/></svg></button>
+    <button class="rb pb" id="ep" aria-label="سنجاق"></button>
+    <button class="rb lk" data-lock aria-label="قفل کن و خارج شو"><svg class="ic" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="9" rx="3"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg></button>
+  </div>
+  <div class="stage" id="stage"><div id="pages"></div></div>
+  <div class="nav">
+    <button class="nb" id="pv"><svg class="ic" viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg><div><small>قبلی</small><span></span></div></button>
+    <button class="nb" id="nx"><svg class="ic" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg><div><small>بعدی</small><span></span></div></button>
+  </div>
+</section>
+
+<section class="rs" id="rs" aria-label="یادآوری">
+  <div class="bd" id="rbd"></div>
+  <div class="pn">
+    <h3>یادآوری</h3>
+    <div class="qk" id="qk">
+      <button data-m="10">۱۰ دقیقه دیگر</button>
+      <button data-m="60">۱ ساعت دیگر</button>
+      <button data-m="tom">فردا ۹ صبح</button>
+    </div>
+    <input type="datetime-local" id="rv">
+    <select id="rr">
+      <option value="none">تکرار نشود</option>
+      <option value="daily">هر روز</option>
+      <option value="weekly">هر هفته</option>
+      <option value="monthly">هر ماه</option>
+    </select>
+    <div class="ac"><button class="no" id="rx">حذف یادآوری</button><button class="ok" id="rok">ذخیره</button></div>
+  </div>
+</section>
+
+<div class="toast" id="toast" role="status"></div>
+
+<section class="gate on" id="gate" aria-label="ورود">
+  <h2>دفترچه</h2>
+  <form id="lf">
+    <input id="pw" type="password" autocomplete="current-password" placeholder="رمز" required>
+    <button class="go" id="go" type="submit">ورود</button>
+    <small id="ge" role="alert"></small>
+    <p>بعد از ورود، این دستگاه تا وقتی قفل نکنی باز می‌ماند.</p>
+  </form>
+</section>
+
+<script src="/app.js"></script>
+</body>
+</html>
