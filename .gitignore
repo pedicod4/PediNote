@@ -30,6 +30,8 @@ data/
 *.bak
 *.swp
 *.swo
+*.bat
+*.ps1
 
 # IDEs and editors
 .vscode/
