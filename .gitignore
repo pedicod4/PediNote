@@ -43,6 +43,9 @@ data/
 Thumbs.db
 desktop.ini
 
+# Local folder
+/New folder/
+
 # Python build output
 build/
 dist/
