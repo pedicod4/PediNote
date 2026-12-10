@@ -1,9 +1,9 @@
 /* Service worker: offline shell + push reminders */
-const V = 'notes-v19', FONTS = 'notes-fonts', THUMBS = 'notes-thumbs';
+const V = 'notes-v23', FONTS = 'notes-fonts', THUMBS = 'notes-thumbs';
 const SHELL = ['/', '/style.css', '/app.js', '/pdf.js', '/manifest.json', '/icon.svg', '/icon-192.png'];
 
 self.addEventListener('install', e => {
-  e.waitUntil(caches.open(V).then(c => c.addAll(SHELL)).then(() => self.skipWaiting()));
+  e.waitUntil(caches.open(V).then(c => c.addAll(SHELL.map(u => new Request(u, { cache: 'reload' })))).then(() => self.skipWaiting()));
 });
 self.addEventListener('activate', e => {
   e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== V && k !== FONTS && k !== THUMBS).map(k => caches.delete(k))))
@@ -38,7 +38,7 @@ self.addEventListener('fetch', e => {
       return;
     }
     if (u.pathname.startsWith('/api/')) return;          // data always from the network (the app keeps its own cache)
-    e.respondWith(fetch(r).then(res => {                 // network first, so updates show up; cache is the offline fallback
+    e.respondWith(fetch(r, { cache: 'no-cache' }).then(res => {   // network first, so updates show up; cache is the offline fallback
       if (res.ok) { const cp = res.clone(); caches.open(V).then(c => c.put(r, cp)); }
       return res;
     }).catch(() => caches.match(r).then(m => m || caches.match('/'))));

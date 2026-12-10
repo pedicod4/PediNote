@@ -7,7 +7,7 @@
 
 import os
 
-VERSION = "1.4.3"
+VERSION = "1.8.0"
 
 
 def version() -> str:

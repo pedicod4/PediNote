@@ -114,7 +114,7 @@ async function make(note, o) {
     g.lineWidth = wd(p[3 * m - 1]); g.beginPath(); g.moveTo(cx, cy); g.lineTo(p[3 * m - 3], p[3 * m - 2]); g.stroke();
   }
   async function inkPage(pg) {
-    const k = CW / 1000, off = pg.stamp ? 76 : 0, U = (BOTTOM - M) / k;
+    const k = CW / 1000, off = pg.stamp ? 76 : 0, put = s => s.o ? window.drawObj(g, s, 1, '#171c1d') : drawStroke(s), U = (BOTTOM - M) / k;
     let maxY = 0; pg.strokes.forEach(s => { for (let i = 1; i < s.p.length; i += 3) maxY = Math.max(maxY, s.p[i]); });
     (pg.marks || []).forEach(m => { maxY = Math.max(maxY, m.y + 20); });
     const count = Math.max(1, Math.ceil((maxY + 40 + off) / U));
@@ -123,7 +123,7 @@ async function make(note, o) {
       if (sl === 0 && pg.stamp) { g.direction = 'rtl'; g.textAlign = 'right'; g.fillStyle = ACC; g.font = '500 30px ' + FONT; g.fillText(pg.stamp, M + CW, M + 34); }
       g.save(); g.beginPath(); g.rect(M, M, CW, BOTTOM - M); g.clip();
       g.translate(M, M - sl * U * k + off * k); g.scale(k, k);
-      pg.strokes.forEach(s => { if (s.h) drawStroke(s); }); pg.strokes.forEach(s => { if (!s.h) drawStroke(s); });
+      pg.strokes.forEach(s => { if (s.h) drawStroke(s); }); pg.strokes.forEach(s => { if (!s.h) put(s); });
       (pg.marks || []).forEach(m => {
         g.fillStyle = ACC; g.beginPath(); g.roundRect ? g.roundRect(m.x - 6, m.y - 13, 70, 26, 13) : g.rect(m.x - 6, m.y - 13, 70, 26); g.fill();
         g.fillStyle = '#fff'; g.font = '700 14px ' + FONT; g.direction = 'ltr'; g.textAlign = 'left'; g.fillText('▶ ' + clock(m.at, x => x), m.x + 4, m.y + 5);

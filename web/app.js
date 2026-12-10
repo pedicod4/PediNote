@@ -100,13 +100,19 @@ function showVersion(v) {
 let updateReady = false;
 async function hardRefresh() {
   const b = $('#upgo'); if (b) b.disabled = true;
+  // بدون اینترنت کش پاک نشود؛ وگرنه برنامه دیگر باز نمی‌شود
+  try { if (!(await fetch('/api/version', { cache: 'no-store' })).ok) throw 0; }
+  catch (e) { if (b) b.disabled = false; say('برای رفرش کامل باید به سرور وصل باشی'); return; }
+  say('در حال رفرش کامل…');
+  try { await syncDirty(); await kvSet('nc', JSON.stringify({ v: 2, notes, since, del: pendDel })); } catch (e) {}
   try {
+    if ('caches' in window) await Promise.all((await caches.keys()).filter(k => /^notes-v\d/.test(k)).map(k => caches.delete(k)));
     await Promise.race([
       (async () => {
-        if ('caches' in window) { const ks = await caches.keys(); await Promise.all(ks.filter(k => k.startsWith('notes-')).map(k => caches.delete(k))); }
-        if ('serviceWorker' in navigator) { const rs = await navigator.serviceWorker.getRegistrations(); await Promise.all(rs.map(r => r.update())); }
+        await Promise.all(['/', '/style.css', '/app.js', '/pdf.js', '/sw.js', '/manifest.json'].map(u => fetch(u, { cache: 'reload' })));
+        if ('serviceWorker' in navigator) await Promise.all((await navigator.serviceWorker.getRegistrations()).map(r => r.update()));
       })(),
-      new Promise(r => setTimeout(r, 1200))
+      new Promise(r => setTimeout(r, 8000))
     ]);
   } catch (e) {}
   try { sessionStorage.removeItem('pnup'); } catch (e) {}
@@ -121,6 +127,7 @@ function offerUpdate() {
   }
 }
 $('#upgo').onclick = hardRefresh;
+$('#mhr').onclick = hardRefresh;
 $('#upx').onclick = () => { $('#upbar').hidden = true; };
 async function loadVersion() {
   try {
@@ -150,7 +157,7 @@ function normNote(n) {   // هر چیزی که از سرور یا کش می‌آ
       if (!b.id) b.id = newId();
       if (b.t === 'list') { b.items = b.items || []; b.kind = (b.kind === 'bullet' || b.kind === 'number') ? b.kind : 'check'; }
       else if (b.t === 'mark') { b.fid = b.fid || ''; b.rid = b.rid || ''; b.at = b.at || 0; b.dur = b.dur || 0; }
-      else if (b.t === 'draw') { b.strokes = b.strokes || []; b.h = b.h || 228; }
+      else if (b.t === 'draw') { b.strokes = b.strokes || []; b.objs = b.objs || []; b.h = b.h || 228; }
       else if (b.t === 'img') { b.fid = b.fid || ''; b.name = b.name || ''; b.mime = b.mime || ''; }
       else { b.t = 'text'; b.v = b.v || ''; }
     }); }
@@ -169,7 +176,7 @@ function autoTitle(n) {
 const titleOf = n => n.title || autoTitle(n) || 'بدون عنوان';
 function listStats(n) { let d = 0, t = 0; textPages(n).forEach(p => p.blocks.forEach(b => { if (b.t === 'list' && (b.kind || 'check') === 'check') { t += b.items.length; d += b.items.filter(i => i.done).length; } })); return { d, t }; }
 const hasInk = n => n.pages.some(p => p.kind === 'ink' && p.strokes.length);
-const pageSig = n => JSON.stringify(n.pages.map(p => p.kind === 'ink' ? p.strokes.length + ':' + (p.marks || []).length : p.blocks.map(b => b.t + (b.strokes ? b.strokes.length + ':' + b.h : '') + (b.s || '') + (b.v || '') + (b.items ? b.items.map(i => i.text).join('|') : ''))));
+const pageSig = n => JSON.stringify(n.pages.map(p => p.kind === 'ink' ? p.strokes.length + JSON.stringify(p.strokes.filter(s => s.o)) + ':' + (p.marks || []).length : p.blocks.map(b => b.t + (b.strokes ? b.strokes.length + ':' + b.h + JSON.stringify(b.objs || []) : '') + (b.s || '') + (b.v || '') + (b.items ? b.items.map(i => i.text).join('|') : ''))));
 // یادداشتی که فقط عنوان/ساختار خودکار (جلسه، قالب) دارد و کسی چیزی در آن ننوشته، موقع بستن دور ریخته می‌شود
 const isEmptyNote = n => (!n.title || n.title === n._autoT) && !n.files.length && !n.pages.some(p => p.marks && p.marks.length) &&
   (n._tpl ? pageSig(n) === n._tpl : (noteTexts(n).every(x => !String(x).trim()) && !hasInk(n) && n.pages.length <= 1));
@@ -392,7 +399,15 @@ $('#q').oninput = function () { q = norm(this.value.trim()); render(); };
 
 /* ---------- افزودن ---------- */
 const fw = $('#fw'), fab = $('#fab');
-fab.onclick = () => { const o = fw.classList.toggle('open'); fab.setAttribute('aria-expanded', o); };
+// یک ضربه: یادداشت متنی. نگه داشتن (یا کلیک راست): قالب‌ها و جلسه
+const fabMenu = o => { fw.classList.toggle('open', o); fab.setAttribute('aria-expanded', o); };
+const newText = () => { fabMenu(false); const n = newNote('text'); render(); openEd(n.id); };
+let fabHold = 0, fabHeld = false;
+fab.onpointerdown = () => { fabHeld = false; fabHold = setTimeout(() => { fabHeld = true; fabMenu(true); }, 450); };
+fab.onpointerup = fab.onpointerleave = fab.onpointercancel = () => clearTimeout(fabHold);
+fab.oncontextmenu = e => { e.preventDefault(); clearTimeout(fabHold); fabHeld = true; fabMenu(true); };
+fab.onclick = () => { if (fabHeld) { fabHeld = false; return; } if (fw.classList.contains('open')) fabMenu(false); else newText(); };
+document.addEventListener('pointerdown', e => { if (!fw.contains(e.target)) fabMenu(false); });
 function newNote(type) {
   const pg = newPage(type === 'sketch' ? 'ink' : 'text');
   if (type === 'list') pg.blocks = [mkBlock('list'), mkBlock('text')];
@@ -812,8 +827,8 @@ document.addEventListener('keydown', e => { if (!ED.classList.contains('on') || 
 /* مرورگر گوشی نباید با کشیدن روی نوار/حاشیه‌ها کل صفحه را تکان بدهد؛ فقط جاهایی که خودشان اسکرول دارند آزادند */
 ED.addEventListener('touchmove', e => { if (!e.target.closest('textarea,input,.pgb,.body,.skw,.vs')) e.preventDefault(); }, { passive: false });
 let sx = null, sy = null;
-const st = $('#stage');
-st.addEventListener('touchstart', e => { if (e.target.closest('canvas')) { sx = null; return; } sx = e.touches[0].clientX; sy = e.touches[0].clientY; }, { passive: true });
+const st = ED;   // ورق زدن فقط با کشیدن روی نوار بالا و پایین
+st.addEventListener('touchstart', e => { if (!e.target.closest('.ebar,.tbar')) { sx = null; return; } sx = e.touches[0].clientX; sy = e.touches[0].clientY; }, { passive: true });
 st.addEventListener('touchend', e => { if (sx == null) return;
   const dx = e.changedTouches[0].clientX - sx, dy = e.changedTouches[0].clientY - sy; sx = null;
   if (Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy) * 1.5) goPage(dx > 0 ? 1 : -1); }, { passive: true });
@@ -842,16 +857,17 @@ async function delCurrent() {
    نشانه‌ی صدا: {id, x, y, rid, fid, at(میلی‌ثانیه از شروع ضبط), dur}. stamp: خط تاریخ بالای صفحه (حالت جلسه). */
 function inkPad(n, pg, f) {
   pg.strokes = pg.strokes || []; pg.marks = pg.marks || [];
-  const tb = document.createElement('div'); tb.className = 'tbar';
+  pg.strokes.forEach(s => { if (s.t && !s.o) objBounds(Object.assign(s, { o: 'text', x: s.p[0] - 400, y: s.p[1], w: 400, h: 90, r: 0, f: '', s: '', a: 1, tc: '', fs: s.w, bd: 0, al: 'right' })); });
+  const tb = document.createElement('div'); tb.className = 'tbar bt ink';
   const wrap = document.createElement('div'); wrap.className = 'skw';
-  if (pg.stamp) { const hd = document.createElement('div'); hd.className = 'stamp'; hd.textContent = pg.stamp; wrap.appendChild(hd); }
   const stg = document.createElement('div'); stg.className = 'skst'; wrap.appendChild(stg);
   const cv = document.createElement('canvas'); cv.className = 'skc'; stg.appendChild(cv);
   const lv = document.createElement('canvas'); lv.className = 'skl'; stg.appendChild(lv);   // لایه‌ی زنده: ماژیک و خط صاف‌شونده
   const mkl = document.createElement('div'); mkl.className = 'mks'; stg.appendChild(mkl);
   const ctx = cv.getContext('2d'), lx = lv.getContext('2d');
+  let O = null;
   const WS = [4, 9, 16], WD = [5, 9, 14], WH = [22, 34, 50], HLA = 0.42;
-  let tool = 'pen', wi = 1, hc = (+localStorage.getItem('hlc') || 0) % 4, sc = 1, H = 1400, hist = [], cur = null, penSeen = false, lastEnd = 0, lastY = null;
+  let tool = 'pen', wi = 0, hc = (+localStorage.getItem('hlc') || 0) % 4, sc = 1, H = 1400, hist = [], cur = null, penSeen = false, lastEnd = 0, lastY = null;
   const col = k => getComputedStyle(document.documentElement).getPropertyValue(['--pen-k', '--pen-b', '--pen-r'][k] || '--pen-k').trim();
   const colH = k => getComputedStyle(document.documentElement).getPropertyValue('--hl-' + (((k || 0) % 4) + 1)).trim() || '#ffd23f';
   const fw = (s, pr) => s.w * (0.4 + pr / 100 * 1.2) * sc;
@@ -869,6 +885,7 @@ function inkPad(n, pg, f) {
   }
   function full(s, g) {
     g = g || ctx;
+    if (s.o) { drawObj(g, s, sc, col(0)); return; }
     if (s.h) { fullH(g, s); return; }
     const p = s.p, m = p.length / 3, c = col(s.k);
     g.strokeStyle = c; g.lineCap = g.lineJoin = 'round';
@@ -886,6 +903,7 @@ function inkPad(n, pg, f) {
     ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, cv.width, cv.height); ctx.restore();
     pg.strokes.forEach(s => { if (s.h) full(s); });          // ماژیک زیر نوشته‌ها
     pg.strokes.forEach(s => { if (!s.h) full(s); });
+    if (O) { if (O.sel && !pg.strokes.includes(O.sel)) O.deselect(); else O.place(); }
   }
   function clearLive() { lx.save(); lx.setTransform(1, 0, 0, 1, 0, 0); lx.clearRect(0, 0, lv.width, lv.height); lx.restore(); }
   function maxY() { let m = 0; pg.strokes.forEach(s => { for (let i = 1; i < s.p.length; i += 3) if (s.p[i] > m) m = s.p[i]; }); return m; }
@@ -925,6 +943,7 @@ function inkPad(n, pg, f) {
   const pt = e => { const r = cv.getBoundingClientRect(); return [Math.round((e.clientX - r.left) / sc), Math.round((e.clientY - r.top) / sc), Math.round((e.pressure || 0.5) * 100)]; };
   function hit(s, q, r) {
     const p = s.p, r2 = r * r;
+    if (s.o) return inObj(s, q, r / 2);
     for (let i = 0; i < p.length; i += 3) {
       const x = p[i], y = p[i + 1];
       if ((x - q[0]) ** 2 + (y - q[1]) ** 2 < r2) return true;
@@ -984,7 +1003,8 @@ function inkPad(n, pg, f) {
   cv.onpointerdown = e => {
     if (e.pointerType === 'pen') penSeen = true; else if (e.pointerType === 'touch' && penSeen) return;   // کف دست نادیده گرفته می‌شود
     if (tool === 'hand' || (e.pointerType === 'mouse' && e.button !== 0)) return;
-    if (cur) return;                                                                                       // انگشت دوم وسط کشیدن
+    if (cur) return;
+    if (O.sel) { e.preventDefault(); O.deselect(); return; }   // لمس بیرون: فقط لغو انتخاب
     e.preventDefault(); try { cv.setPointerCapture(e.pointerId); } catch (x) {} const q = pt(e);
     // دکمه‌ی کناری استایلوس (یا سر پاک‌کن‌دار آن): تا وقتی نگه داشته شده پاک‌کن است
     const side = e.pointerType === 'pen' && ((e.buttons & 32) || (e.buttons & 2) || e.button === 5 || e.button === 2);
@@ -1015,6 +1035,9 @@ function inkPad(n, pg, f) {
       let s = cur.s;
       if (cur.line) s = lineOf(cur);
       clearLive();
+      // یک ضربه روی شکل یا متن آن را انتخاب می‌کند؛ کشیدن همچنان خط می‌کشد
+      const hitObj = !cur.line && s.p.every((v, i) => i % 3 === 2 || Math.abs(v - s.p[i % 3]) < 10) && O.objAt(s.p);
+      if (hitObj) { cur = null; redraw(); O.select(hitObj); return; }
       if (cur.line || s.h) { pg.strokes.push(s); hist.push({ t: 'a', s }); redraw(); }   // ماژیک و خط صاف: با ترتیب لایه‌ها دوباره رسم می‌شود
       else {
         const p = s.p, m = p.length / 3, c = col(s.k); ctx.strokeStyle = c; ctx.lineCap = 'round';
@@ -1033,8 +1056,7 @@ function inkPad(n, pg, f) {
   const ico = p => '<svg class="ic" viewBox="0 0 24 24"><path d="' + p + '"/></svg>';
   const B = (svg, label, fn) => { const b = document.createElement('button'); b.type = 'button'; b.className = 'tb'; b.setAttribute('aria-label', label); b.innerHTML = svg; b.onclick = fn; tb.appendChild(b); return b; };
   const tools = {};
-  [['pen', 'قلم', 'M4 20l1-4L16 5l3 3L8 19z'], ['hl', 'ماژیک هایلایت', 'M4 21h7M14 4l6 6-8 8H8v-4zM11 7l6 6'], ['eraser', 'پاک‌کن', 'M4 15l8-8 6 6-5 5H8zM12 20h8'],
-   ['hand', 'جابه‌جایی صفحه', 'M8 12V6.5a1.5 1.5 0 0 1 3 0V11m0-1V4.5a1.5 1.5 0 0 1 3 0V11m0-1.5a1.5 1.5 0 0 1 3 0V15a6 6 0 0 1-6 6h-.5a6 6 0 0 1-5-2.7L3.5 14a1.4 1.4 0 0 1 2.3-1.5L8 14.5']]
+  [['pen', 'قلم', 'M4 20l1-4L16 5l3 3L8 19z'], ['hl', 'ماژیک هایلایت', 'M4 21h7M14 4l6 6-8 8H8v-4zM11 7l6 6'], ['eraser', 'پاک‌کن', 'M4 15l8-8 6 6-5 5H8zM12 20h8']]
     .forEach(t => {
       tools[t[0]] = B(ico(t[2]), t[1], () => {
         if (t[0] === 'hl') {
@@ -1047,12 +1069,19 @@ function inkPad(n, pg, f) {
   const cd = document.createElement('i'); cd.className = 'cdot'; tools.hl.appendChild(cd);
   const hlDot = () => tools.hl.style.setProperty('--hlc', colH(hc));
   function setTool(t) { tool = t; Object.keys(tools).forEach(k => tools[k].classList.toggle('on', k === t)); cv.style.touchAction = wrap.style.touchAction = t === 'hand' ? 'pan-y' : 'none'; }
+  O = objLayer({ unit: 1, host: stg, list: () => pg.strokes, sc: () => sc, pt: e => pt(e), redraw: () => redraw(), log: e => hist.push(e), save: () => { redraw(); savePage(n, pg); upd(); },
+    room: below => wrap.scrollTop + wrap.clientHeight - below > 70, cy: () => (wrap.scrollTop + wrap.clientHeight * .35) / sc });
+  const pop = shapeGrid(O.insert);
+  tools.shape = B(ico('M4 4h9v9H4zM15 11a5 5 0 1 0 .1 0z'), 'شکل‌ها', () => { O.deselect(); pop.hidden = !pop.hidden; });
+  tools.text = B('<b>Aa</b>', 'افزودن متن', () => { pop.hidden = true; O.insert('text'); });
+  ['pen', 'hl', 'eraser'].forEach(k => tools[k].addEventListener('click', () => { pop.hidden = true; O.deselect(); }));
   const sp = document.createElement('i'); sp.className = 'sp'; tb.appendChild(sp);
   const wb = B('', 'ضخامت قلم', () => { wi = (wi + 1) % 3; wdot(); });
   const wdot = () => { wb.innerHTML = '<i class="wd" style="width:' + WD[wi] + 'px;height:' + WD[wi] + 'px"></i>'; };
   const ub = B(ico('M9 7L4 12l5 5M4 12h10a5 5 0 0 1 0 10h-2'), 'برگرداندن', () => {
     const o = hist.pop(); if (!o) return;
-    if (o.t === 'a') { const i = pg.strokes.lastIndexOf(o.s); if (i > -1) pg.strokes.splice(i, 1); }
+    if (o.t === 'x') { O.deselect(); if (o.s) Object.assign(o.s, o.o); else pg.strokes.splice(o.i, 0, o.o); }
+    else if (o.t === 'a') { const i = pg.strokes.lastIndexOf(o.s); if (i > -1) pg.strokes.splice(i, 1); }
     else if (o.t === 'e') { for (let k = o.items.length - 1; k >= 0; k--) pg.strokes.splice(o.items[k].i, 0, o.items[k].s); }
     else { o.items.forEach(it => pg.strokes.splice(it.i, 0, it.s)); }
     redraw(); savePage(n, pg); upd();
@@ -1065,8 +1094,13 @@ function inkPad(n, pg, f) {
   });
   function upd() { ub.disabled = !hist.length; }
   wdot(); hlDot(); upd(); setTool('pen');
-  pageNav().forEach(b => tb.appendChild(b));
-  f.appendChild(tb);
+  const nav = document.createElement('div'); nav.className = 'pgn'; const [pv, nx] = pageNav(); nx.classList.remove('pri'); nav.append(pv, document.createElement('span'), nx);
+  tb.append(nav, pop); f.appendChild(tb);
+  // دو انگشت: جابه‌جایی صفحه
+  let two = null;
+  cv.addEventListener('touchstart', e => { if (e.touches.length === 2) { two = e.touches[0].clientY; if (cur) { clearTimeout(cur.ht); cur = null; clearLive(); redraw(); } } });
+  cv.addEventListener('touchmove', e => { if (two !== null && e.touches.length === 2) { wrap.scrollTop -= e.touches[0].clientY - two; two = e.touches[0].clientY; } });
+  cv.addEventListener('touchend', () => { two = null; });
   return wrap;
 }
 
@@ -1089,6 +1123,7 @@ function recUi() {
   $('#rcpause').innerHTML = icoB(REC.paused ? 'M8 5l11 7-11 7z' : 'M8 5v14M16 5v14');
   $('#rcpause').setAttribute('aria-label', REC.paused ? 'ادامه' : 'مکث');
   ED.classList.toggle('hasrec', show || !AP.hidden);
+  ED.classList.toggle('hasap', !AP.hidden);
   const ob = $('#orec'); if (ob) ob.lastChild.textContent = REC.on ? 'پایان ضبط صدا' : 'ضبط صدا برای این یادداشت';
 }
 setInterval(() => { if (REC.on) $('#rct').textContent = clock(recNow()); }, 500);
@@ -1675,7 +1710,7 @@ function openFromHash() {
   const h = location.hash.slice(1); if (!h) return;
   history.replaceState(null, '', location.pathname);
   if (h === 'share') { handleShare(); return; }
-  if (h === 'new') { document.querySelector('[data-new="text"]').click(); return; }
+  if (h === 'new') { newText(); return; }
   if (byId(h)) openEd(h);
 }
 async function handleShare() {   // متن، لینک یا فایلی که از برنامه‌ی دیگری به دفترچه فرستاده شده
@@ -1709,8 +1744,10 @@ async function handleShare() {   // متن، لینک یا فایلی که از 
 
 /* ---------- نقاشی وسط متن ---------- */
 let drawOpen = '';
+const boxHist = new WeakMap();
 const HALF = 22;
 function paintDraw(g, blk, k, ink) {
+  g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, g.canvas.width, g.canvas.height);
   g.setTransform(k, 0, 0, k, 0, 0); g.lineCap = g.lineJoin = 'round';
   for (const s of blk.strokes) {
     g.globalAlpha = s.m ? .4 : 1; g.strokeStyle = s.c || ink; g.lineWidth = s.w; g.beginPath();
@@ -1719,6 +1756,7 @@ function paintDraw(g, blk, k, ink) {
     g.stroke();
   }
   g.globalAlpha = 1;
+  (blk.objs || []).forEach(o => drawObj(g, o, 1, ink));
 }
 window.paintDraw = paintDraw;
 function drawEl(blk, commit, remove) {
@@ -1727,7 +1765,10 @@ function drawEl(blk, commit, remove) {
   rl.className = 'rl'; rl.innerHTML = '<span></span>'; rl.hidden = true; bar.className = 'dwbar'; el.append(cv, rl);
   let tool = 'pen', color = '', k = 1, cur = null, snap = null;
   const R = { x: 180, y: blk.h / 2, a: 0 };
-  const paint = () => paintDraw(cv.getContext('2d'), blk, k * devicePixelRatio, getComputedStyle(cv).color);
+  blk.objs = blk.objs || [];
+  if (!boxHist.has(blk)) boxHist.set(blk, []);
+  const hist = boxHist.get(blk);
+  const paint = () => { paintDraw(cv.getContext('2d'), blk, k * devicePixelRatio, getComputedStyle(cv).color); if (O) O.place(); };
   const place = () => { rl.style.left = R.x * k + 'px'; rl.style.top = R.y * k + 'px'; const deg = R.a * 180 / Math.PI; rl.style.transform = 'translate(-50%,-50%) rotate(' + deg + 'deg)'; rl.firstChild.textContent = fa(Math.round(((deg % 180) + 180) % 180)) + '°'; };
   el._fit = () => {
     if (!el.clientWidth) return; k = el.clientWidth / 360; const H = Math.ceil(blk.h * k / 38) * 38; el.style.height = H + 'px';
@@ -1736,16 +1777,23 @@ function drawEl(blk, commit, remove) {
   const at = e => { const r = cv.getBoundingClientRect(); return [(e.clientX - r.left) / k, (e.clientY - r.top) / k]; };
   const dist = p => -Math.sin(R.a) * (p[0] - R.x) + Math.cos(R.a) * (p[1] - R.y);
   const fix = p => { if (snap !== null) { const d = dist(p) - snap; p = [p[0] + Math.sin(R.a) * d, p[1] - Math.cos(R.a) * d]; } return p.map(v => Math.round(v * 10) / 10); };
-  const erase = p => { const n = blk.strokes.length; blk.strokes = blk.strokes.filter(s => !s.p.some((q, i) => { const o = s.p[i + 1] || q, dx = o[0] - q[0], dy = o[1] - q[1], t = Math.max(0, Math.min(1, ((p[0] - q[0]) * dx + (p[1] - q[1]) * dy) / (dx * dx + dy * dy || 1))); return Math.hypot(p[0] - q[0] - t * dx, p[1] - q[1] - t * dy) < 9; })); if (n !== blk.strokes.length) paint(); };
+  const nearLine = (st, p) => st.p.some((q, i) => { const o = st.p[i + 1] || q, dx = o[0] - q[0], dy = o[1] - q[1], t = Math.max(0, Math.min(1, ((p[0] - q[0]) * dx + (p[1] - q[1]) * dy) / (dx * dx + dy * dy || 1))); return Math.hypot(p[0] - q[0] - t * dx, p[1] - q[1] - t * dy) < 9; });
+  const erase = p => { let hitAny = false; for (const [l, test] of [[blk.strokes, x => nearLine(x, p)], [blk.objs, x => inObj(x, p, 4)]]) for (let i = l.length - 1; i >= 0; i--) if (test(l[i])) { hist.push({ t: 'x', i, o: l[i], s: null, l }); l.splice(i, 1); hitAny = true; } if (hitAny) paint(); };
   cv.onpointerdown = e => {
     if (!el.classList.contains('on')) { drawOpen = blk.id; open(); return; }
-    if (!e.isPrimary) return; cv.setPointerCapture(e.pointerId);
+    if (!e.isPrimary) return; if (O.sel) { e.preventDefault(); O.deselect(); return; } cv.setPointerCapture(e.pointerId);
     const p = at(e); if (tool === 'era') { cur = 1; erase(p); return; }
     const d = dist(p); snap = !rl.hidden && Math.abs(d) < HALF / k + 20 ? Math.sign(d) * (HALF / k + 1) : null;
-    cur = { c: color, w: tool === 'mark' ? 14 : 2.4, m: tool === 'mark' ? 1 : 0, p: [fix(p)] }; blk.strokes.push(cur); paint();
+    cur = { c: color, w: tool === 'mark' ? 14 : 2.4, m: tool === 'mark' ? 1 : 0, p: [fix(p)] }; blk.strokes.push(cur); hist.push({ t: 'a', s: cur, l: blk.strokes }); paint();
   };
   cv.onpointermove = e => { if (!cur || !e.isPrimary) return; if (tool === 'era') return erase(at(e)); cur.p.push(fix(at(e))); paint(); };
-  cv.onpointerup = cv.onpointercancel = () => { if (cur) { cur = null; commit(); } };
+  cv.onpointerup = cv.onpointercancel = () => {
+    if (!cur) return;
+    // یک ضربه روی شکل آن را انتخاب می‌کند
+    const hit = cur !== 1 && cur.p.every(q => Math.hypot(q[0] - cur.p[0][0], q[1] - cur.p[0][1]) < 4) && [...blk.objs].reverse().find(o => inObj(o, cur.p[0], 3));
+    if (hit) { blk.strokes.pop(); hist.pop(); cur = null; paint(); O.select(hit); return; }
+    cur = null; commit();
+  };
   const touch = new Map();
   rl.onpointerdown = e => { rl.setPointerCapture(e.pointerId); touch.set(e.pointerId, at(e)); };
   rl.onpointermove = e => {
@@ -1768,13 +1816,23 @@ function drawEl(blk, commit, remove) {
   ['', '#6b7280', '#a16207', '#d6403a', '#ea580c', '#e0a100', '#65a30d', '#15803d', '#0d9488', '#0891b2', '#2f6bd8', '#4338ca', '#7c3aed', '#c026d3', '#db2777'].forEach(c => {
     const x = document.createElement('button'); x.type = 'button'; x.style.background = c || 'var(--pen)'; x.setAttribute('aria-label', 'رنگ ' + (c || 'اصلی')); x.onclick = () => choose(c); pal.appendChild(x); });
   const own = document.createElement('input'); own.type = 'color'; own.title = 'رنگ دلخواه'; own.onchange = () => choose(own.value); pal.appendChild(own); bar.appendChild(pal);
-  btn('برگشت', 'M9 7L4 12l5 5M4 12h10a6 6 0 0 1 6 6', () => { blk.strokes.pop(); paint(); commit(); });
+  const O = objLayer({ unit: .36, host: el, list: () => blk.objs, sc: () => k, pt: e => at(e), redraw: () => paint(), log: e => hist.push(e), save: () => { paint(); commit(); },
+    room: below => el.getBoundingClientRect().top + below + 120 < innerHeight, cy: () => blk.h / 2 });
+  const shp = shapeGrid(O.insert);
+  btn('شکل‌ها', 'M4 4h9v9H4zM15 11a5 5 0 1 0 .1 0z', () => { O.deselect(); pal.hidden = true; shp.hidden = !shp.hidden; });
+  btn('افزودن متن', '', () => { pal.hidden = shp.hidden = true; O.insert('text'); }).innerHTML = '<b>Aa</b>';
+  bar.appendChild(shp); bar.addEventListener('click', e => { if (!e.target.closest('[aria-label="شکل‌ها"], .shp')) shp.hidden = true; });
+  btn('برگشت', 'M9 7L4 12l5 5M4 12h10a6 6 0 0 1 6 6', () => {
+    O.deselect(); const e = hist.pop(); if (!e) return;
+    if (e.t === 'a') { const i = e.l.indexOf(e.s); if (i > -1) e.l.splice(i, 1); } else if (e.s) Object.assign(e.s, e.o); else e.l.splice(e.i, 0, e.o);
+    paint(); commit();
+  });
   btn('حذف نقاشی', 'M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13', b => { if (b.classList.contains('arm')) { close(); return remove(); } b.classList.add('arm'); setTimeout(() => b.classList.remove('arm'), 2500); });
   btn('تمام', 'M5 12l5 5 9-10', () => close(), 'ok');
   [...bar.querySelectorAll(':scope > button')].forEach((x, i) => x.style.setProperty('--i', i));
   const rz = document.createElement('div'); rz.className = 'rz'; rz.setAttribute('aria-label', 'تغییر اندازه'); el.appendChild(rz);
   let grab = null;
-  rz.onpointerdown = e => { e.preventDefault(); rz.setPointerCapture(e.pointerId); grab = { y: e.clientY, h: blk.h, min: Math.max(76, ...blk.strokes.flatMap(s => s.p.map(p => p[1] + 8))) }; };
+  rz.onpointerdown = e => { e.preventDefault(); rz.setPointerCapture(e.pointerId); grab = { y: e.clientY, h: blk.h, min: Math.max(76, ...blk.strokes.flatMap(s => s.p.map(p => p[1] + 8)), ...blk.objs.flatMap(o => o.p.filter((v, i) => i % 3 === 1).map(y => y + 8))) }; };
   rz.onpointermove = e => { if (!grab) return; blk.h = Math.round(Math.max(grab.min, grab.h + (e.clientY - grab.y) / k)); el._fit(); };
   rz.onpointerup = rz.onpointercancel = () => { if (grab) { grab = null; commit(); } };
   // نوار قلم جای تولبار اصلی می‌نشیند و با بسته شدن، تولبار برمی‌گردد
@@ -1787,7 +1845,7 @@ function drawEl(blk, commit, remove) {
     host.appendChild(bar); void bar.offsetWidth; bar.classList.add('in'); host.classList.add('drawing');
   }
   function close() {
-    drawOpen = ''; el.classList.remove('on'); rl.hidden = pal.hidden = true; bar.querySelector('[aria-label="خط‌کش"]').classList.remove('on');
+    O.deselect(); shp.hidden = true; drawOpen = ''; el.classList.remove('on'); rl.hidden = pal.hidden = true; bar.querySelector('[aria-label="خط‌کش"]').classList.remove('on');
     bar.classList.remove('in'); if (host) host.classList.remove('drawing'); gone = setTimeout(() => bar.remove(), 340);
   }
   el.close = close; el.bar = bar;
@@ -1798,7 +1856,7 @@ function drawEl(blk, commit, remove) {
 
 /* آیفون: بدون این، سافاری گاهی لمس را وسط خط برای اسکرول یا انتخاب می‌گیرد و خط قطع می‌شود */
 ['touchstart', 'touchmove'].forEach(ev => document.addEventListener(ev, e => {
-  if (e.cancelable && e.target.closest && e.target.closest('.dw.on canvas, .dw.on .rl, .rz, .skc')) e.preventDefault();
+  if (e.cancelable && e.target.closest && e.target.closest('.dw.on canvas, .dw.on .rl, .rz, .skc, .sel')) e.preventDefault();
 }, { passive: false, capture: true }));
 
 /* لمس یا کلیک بیرون از کادر، نقاشی را می‌بندد (اسکرول کردن آن را نمی‌بندد) */
@@ -1808,6 +1866,143 @@ document.addEventListener('click', e => {
   const t = drawDown || e.target; drawDown = null;
   $$('.dw.on').forEach(el => { if (!el.contains(t) && !el.bar.contains(t)) el.close(); });
 }, true);
+
+/* شکل‌ها و متنِ قابل انتخاب (صفحه‌ی قلم و کادر نقاشی) */
+function objLayer(env) {
+  const U = env.unit, ico = p => '<svg class="ic" viewBox="0 0 24 24"><path d="' + p + '"/></svg>';
+  let sel = null, box = null, fb = null, fp = null, lastTap = 0;
+  const clone = o => JSON.parse(JSON.stringify(o));
+  const keep = (o, before) => { env.log({ l: env.list(), t: 'x', i: env.list().indexOf(o), o: before, s: o }); env.save(); };
+  const change = fn => { const b = clone(sel); fn(sel); objBounds(sel); keep(sel, b); };
+  const objAt = q => [...env.list()].reverse().find(s => s.o && inObj(s, q, 8));
+  function deselect() { const ta = env.host.querySelector('.inkta'); if (ta) ta.blur(); if (box) box.remove(); if (fb) fb.remove(); sel = box = fb = fp = null; }
+  function select(o) {
+    deselect(); sel = o; box = document.createElement('div'); box.className = 'sel'; fb = document.createElement('div'); fb.className = 'ofb';
+    [[-1, -1], [0, -1], [1, -1], [-1, 0], [1, 0], [-1, 1], [0, 1], [1, 1], 'r'].forEach(h => {
+      const d = document.createElement('i'); if (h === 'r') d.className = 'rot'; else d.style.cssText = 'left:' + (h[0] + 1) * 50 + '%;top:' + (h[1] + 1) * 50 + '%';
+      d.onpointerdown = e => drag(e, h); box.appendChild(d); });
+    box.onpointerdown = e => drag(e, null);
+    const act = (label, html, fn) => { const b = document.createElement('button'); b.type = 'button'; b.setAttribute('aria-label', label); b.innerHTML = html; b.onclick = () => fn(b); fb.appendChild(b); return b; };
+    act('رنگ داخل', '<i class="sw" style="background:' + (o.f || 'transparent') + '"></i>', () => panel('f', c => colors('f', c)));
+    act('رنگ خط دور', '<i class="sw ring" style="border-color:' + (o.s || 'var(--line)') + '"></i>', () => panel('s', c => colors('s', c)));
+    act('تنظیمات متن', '<b>Aa</b>', () => panel('t', textPanel));
+    act('شفافیت', ico('M12 4a8 8 0 1 0 0 16a8 8 0 1 0 0-16zM12 4v16M12 8h6M12 12h8M12 16h6'), () => panel('a', c => {
+      const r = document.createElement('input'); r.type = 'range'; r.min = 10; r.max = 100; r.value = sel.a * 100; let b;
+      r.oninput = () => { b = b || clone(sel); sel.a = r.value / 100; env.redraw(); }; r.onchange = () => { keep(sel, b); b = null; }; c.appendChild(r); }));
+    act('کپی', ico('M8 8h11v11H8zM5 15V5h10M13.5 11v5M11 13.5h5'), () => { const c = clone(sel); c.x += 30 * U; c.y += 30 * U; objBounds(c); add(c); });
+    act('حذف', ico('M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12'), () => { const o2 = sel, i = env.list().indexOf(o2); env.list().splice(i, 1); env.log({ l: env.list(), t: 'x', i, o: o2, s: null }); deselect(); env.save(); }).className = 'del';
+    env.host.append(box, fb); place();
+  }
+  function place() {
+    if (!sel) return; const o = sel;
+    box.style.cssText = 'left:' + o.x * env.sc() + 'px;top:' + o.y * env.sc() + 'px;width:' + o.w * env.sc() + 'px;height:' + o.h * env.sc() + 'px;transform:rotate(' + o.r + 'rad)';
+    const ys = []; for (let i = 1; i < o.p.length; i += 3) ys.push(o.p[i] * env.sc());
+    const below = Math.max(...ys) + 18, room = env.room(below);
+    fb.style.top = (room ? below : Math.max(4, Math.min(...ys) - 100)) + 'px';
+    fb.style.left = Math.max(6, Math.min(env.host.clientWidth - fb.offsetWidth - 6, (o.x + o.w / 2) * env.sc() - fb.offsetWidth / 2)) + 'px';
+  }
+  function panel(id, fill) {
+    const open = fp && fp.dataset.id === id; if (fp) fp.remove(); fp = null; if (open) return;
+    fp = document.createElement('div'); fp.className = 'ofp'; fp.dataset.id = id; fill(fp); fb.appendChild(fp);
+  }
+  function colors(key, c) {
+    const set = v => { change(o => o[key] = v); select(sel); };
+    ['#ffffff', '#c0c0c0', '#000000', '#6ee3cf', '#ea549d', '#7b2cf5', '#e94d3d', '#ef8c00', '#f6cd46', '#65c366', '#5ac4f6', '#2a60f4'].forEach(v => {
+      const b = document.createElement('button'); b.type = 'button'; b.className = 'co'; b.style.background = v; b.setAttribute('aria-label', 'رنگ ' + v); b.onclick = () => set(v); c.appendChild(b); });
+    const no = document.createElement('button'); no.type = 'button'; no.className = 'no'; no.textContent = key === 'f' ? 'بدون رنگ' : key === 's' ? 'بدون خط' : 'پیش‌فرض'; no.onclick = () => set('');
+    const own = document.createElement('input'); own.type = 'color'; own.onchange = () => set(own.value); c.append(no, own);
+  }
+  function textPanel(c) {
+    const b = (label, fn) => { const x = document.createElement('button'); x.type = 'button'; x.className = 'no'; x.textContent = label; x.onclick = () => { fn(); place(); }; c.appendChild(x); };
+    b('ویرایش', () => editObj());
+    b('ریزتر', () => change(o => o.fs = Math.max(24 * U, o.fs - 6 * U)));
+    b('درشت‌تر', () => change(o => o.fs = Math.min(140 * U, o.fs + 6 * U)));
+    b('ضخیم', () => change(o => o.bd = o.bd ? 0 : 1));
+    b('چینش', () => change(o => o.al = ({ center: 'right', right: 'left', left: 'center' })[o.al]));
+    b('رنگ متن', () => { c.textContent = ''; colors('tc', c); });
+  }
+  function drag(e, h) {
+    e.preventDefault(); e.stopPropagation(); const el = e.currentTarget; el.setPointerCapture(e.pointerId);
+    const o = sel, b = clone(o), a = env.pt(e), cx = b.x + b.w / 2, cy = b.y + b.h / 2, cos = Math.cos(b.r), sin = Math.sin(b.r); let moved = false;
+    el.onpointermove = ev => {
+      const q = env.pt(ev); if (!moved && Math.hypot(q[0] - a[0], q[1] - a[1]) < 8 * U) return; moved = true;
+      if (!h) { o.x = b.x + q[0] - a[0]; o.y = b.y + q[1] - a[1]; }
+      else if (h === 'r') { const t = Math.atan2(q[1] - cy, q[0] - cx) + Math.PI / 2, s = Math.PI / 4, near = Math.round(t / s) * s; o.r = Math.abs(t - near) < .07 ? near : t; }
+      else {
+        const lx = (q[0] - cx) * cos + (q[1] - cy) * sin, ly = -(q[0] - cx) * sin + (q[1] - cy) * cos, ax = -h[0] * b.w / 2, ay = -h[1] * b.h / 2;
+        let w = h[0] ? Math.max(30 * U, (lx - ax) * h[0]) : b.w, ht = h[1] ? Math.max(30 * U, (ly - ay) * h[1]) : b.h;
+        if (h[0] && h[1]) { const k = Math.max(30 * U / Math.min(b.w, b.h), ((lx - ax) * h[0] * b.w + (ly - ay) * h[1] * b.h) / (b.w * b.w + b.h * b.h)); w = b.w * k; ht = b.h * k; if (o.o === 'text') o.fs = b.fs * k; }
+        const mx = h[0] ? ax + h[0] * w / 2 : 0, my = h[1] ? ay + h[1] * ht / 2 : 0;
+        o.w = w; o.h = ht; o.x = cx + mx * cos - my * sin - w / 2; o.y = cy + mx * sin + my * cos - ht / 2;
+      }
+      objBounds(o); env.redraw();
+    };
+    el.onpointerup = el.onpointercancel = () => {
+      el.onpointermove = el.onpointerup = el.onpointercancel = null;
+      if (moved) return keep(o, b);
+      if (!h && Date.now() - lastTap < 400) editObj(); lastTap = Date.now();
+    };
+  }
+  function editObj() {
+    const o = sel; if (!o || env.host.querySelector('.inkta')) return;
+    const b = clone(o), ta = document.createElement('textarea'); ta.className = 'inkta'; ta.dir = 'auto'; ta.value = o.t;
+    ta.style.cssText = 'left:' + o.x * env.sc() + 'px;top:' + o.y * env.sc() + 'px;width:' + o.w * env.sc() + 'px;height:' + Math.max(48, o.h * env.sc()) + 'px;transform:rotate(' + o.r + 'rad);text-align:' + o.al;
+    o.t = ''; env.redraw(); env.host.appendChild(ta); ta.focus(); ta.select();
+    ta.onblur = () => { o.t = ta.value.trim(); ta.remove(); if (env.list().includes(o)) keep(o, b); };
+  }
+  function add(o) { env.list().push(o); env.log({ l: env.list(), t: 'a', s: o }); env.save(); select(o); }
+  const insert = kind => {
+    const text = kind === 'text', w = (text ? 360 : 240) * U, h = (text ? 90 : kind === 'arrow2' ? 120 : 240) * U;
+    add(objBounds({ o: kind, x: 500 * U - w / 2, y: Math.max(4, env.cy() - h / 2), w, h, r: 0, f: text || kind === 'arrow2' ? '' : '#c0c0c0', s: kind === 'arrow2' ? '#000000' : '', a: 1, t: text ? 'متن' : '', tc: '', fs: Math.max(16, 40 * U), lw: 5 * U, bd: 0, al: 'center', k: 0, p: [] }));
+  };
+  return { insert, select, deselect, place, objAt, get sel() { return sel; } };
+}
+function shapeGrid(pick) {
+  const pop = document.createElement('div'); pop.className = 'shp'; pop.hidden = true;
+  const ico = p => '<svg class="ic" viewBox="0 0 24 24"><path d="' + p + '"/></svg>';
+  [['rect', 'مربع', 'M5 5h14v14H5z'], ['round', 'مربع گرد', 'M8 5h8q3 0 3 3v8q0 3-3 3H8q-3 0-3-3V8q0-3 3-3z'], ['circle', 'دایره', 'M12 4a8 8 0 1 0 0 16a8 8 0 1 0 0-16z'],
+    ['tri', 'مثلث', 'M12 4l9 16H3z'], ['hex', 'شش‌ضلعی', 'M12 3l8 4.5v9L12 21l-8-4.5v-9z'], ['arrow', 'فلش پهن', 'M3 9h9V4l9 8-9 8v-5H3z'],
+    ['star', 'ستاره', 'M12 3l2.6 6h6.4l-5 4.2 2 6.8-6-4-6 4 2-6.8-5-4.2h6.4z'], ['bubble', 'گفتگو', 'M4 4h16v12h-9l-5 4v-4H4z'], ['arrow2', 'فلش', 'M5 19L19 5M10 5h9v9']
+  ].forEach(x => { const b = document.createElement('button'); b.type = 'button'; b.className = 'tb'; b.setAttribute('aria-label', x[1]); b.innerHTML = ico(x[2]); b.onclick = () => { pop.hidden = true; pick(x[0]); }; pop.appendChild(b); });
+  return pop;
+}
+
+/* رسم شکل و متن روی صفحه‌ی قلم */
+function objBounds(o) {
+  const cx = o.x + o.w / 2, cy = o.y + o.h / 2, c = Math.cos(o.r), s = Math.sin(o.r);
+  o.p = [[-1, -1], [1, -1], [1, 1], [-1, 1], [-1, -1]].flatMap(([i, j]) => { const x = i * o.w / 2, y = j * o.h / 2, q = [Math.round(cx + x * c - y * s), Math.round(cy + x * s + y * c), 50]; return [...q, ...q, ...q]; });
+  return o;
+}
+function inObj(o, q, pad) {
+  const dx = q[0] - o.x - o.w / 2, dy = q[1] - o.y - o.h / 2, c = Math.cos(o.r), s = Math.sin(o.r);
+  return Math.abs(dx * c + dy * s) <= o.w / 2 + pad && Math.abs(-dx * s + dy * c) <= o.h / 2 + pad;
+}
+function drawObj(g, o, sc, ink) {
+  const w = o.w * sc, h = o.h * sc, x = -w / 2, y = -h / 2;
+  const poly = pts => { pts.forEach((p, i) => g[i ? 'lineTo' : 'moveTo'](x + p[0] * w, y + p[1] * h)); g.closePath(); };
+  g.save(); g.translate((o.x + o.w / 2) * sc, (o.y + o.h / 2) * sc); g.rotate(o.r); g.globalAlpha = o.a; g.lineWidth = (o.lw || 5) * sc; g.lineJoin = g.lineCap = 'round'; g.beginPath();
+  if (o.o === 'rect' || o.o === 'text') g.rect(x, y, w, h);
+  else if (o.o === 'round') { const r = Math.min(w, h) * .18; g.moveTo(x + r, y); g.arcTo(-x, y, -x, -y, r); g.arcTo(-x, -y, x, -y, r); g.arcTo(x, -y, x, y, r); g.arcTo(x, y, -x, y, r); g.closePath(); }
+  else if (o.o === 'circle') g.ellipse(0, 0, w / 2, h / 2, 0, 0, 6.2832);
+  else if (o.o === 'tri') poly([[.5, 0], [1, 1], [0, 1]]);
+  else if (o.o === 'hex') poly([[.5, 0], [1, .25], [1, .75], [.5, 1], [0, .75], [0, .25]]);
+  else if (o.o === 'arrow') poly([[0, .28], [.58, .28], [.58, 0], [1, .5], [.58, 1], [.58, .72], [0, .72]]);
+  else if (o.o === 'star') poly(Array.from({ length: 10 }, (_, i) => { const r = i % 2 ? .22 : .52, t = i * Math.PI / 5 - Math.PI / 2; return [.5 + r * Math.cos(t), .52 + r * Math.sin(t)]; }));
+  else if (o.o === 'bubble') poly([[0, 0], [1, 0], [1, .78], [.45, .78], [.2, 1], [.22, .78], [0, .78]]);
+  else { const a = Math.min((o.lw || 5) * 7 * sc, w * .3); g.moveTo(x, 0); g.lineTo(-x, 0); g.moveTo(-x - a, -a * .6); g.lineTo(-x, 0); g.lineTo(-x - a, a * .6); }
+  if (o.f) { g.fillStyle = o.f; g.fill(); }
+  if (o.s) { g.strokeStyle = o.s === '#000000' ? ink : o.s; g.stroke(); }
+  if (o.t) {
+    const fs = o.fs * sc; g.font = (o.bd ? '700 ' : '400 ') + fs + 'px Vazirmatn,Tahoma'; g.direction = 'rtl'; g.textBaseline = 'middle'; g.textAlign = o.al;
+    g.fillStyle = o.tc || (o.f ? '#171c1d' : ink);
+    const lines = [];
+    o.t.split('\n').forEach(par => { let l = ''; par.split(' ').forEach(word => { const t = l ? l + ' ' + word : word; if (l && g.measureText(t).width > w - 8) { lines.push(l); l = word; } else l = t; }); lines.push(l); });
+    const tx = o.al === 'right' ? w / 2 - 4 : o.al === 'left' ? 4 - w / 2 : 0;
+    lines.forEach((l, i) => g.fillText(l, tx, (i - (lines.length - 1) / 2) * fs * 1.5));
+  }
+  g.restore();
+}
+window.drawObj = drawObj;
 
 /* ستون کناری دسکتاپ */
 function drawSide(n) {
