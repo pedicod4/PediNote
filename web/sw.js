@@ -1,6 +1,6 @@
 /* Service worker: offline shell + push reminders */
-const V = 'notes-v11', FONTS = 'notes-fonts', THUMBS = 'notes-thumbs';
-const SHELL = ['/', '/style.css', '/app.js', '/manifest.json', '/icon.svg', '/icon-192.png'];
+const V = 'notes-v19', FONTS = 'notes-fonts', THUMBS = 'notes-thumbs';
+const SHELL = ['/', '/style.css', '/app.js', '/pdf.js', '/manifest.json', '/icon.svg', '/icon-192.png'];
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(V).then(c => c.addAll(SHELL)).then(() => self.skipWaiting()));

@@ -34,7 +34,8 @@ TRASH_DAYS = int(os.getenv("TRASH_DAYS", "30"))
 MAX_IMPORT = int(os.getenv("MAX_IMPORT_MB", "500")) * 1024 * 1024
 COOKIE, SESSION_DAYS = "sid", 365
 REPEATS = ("none", "daily", "weekly", "monthly")
-INLINE_MIME = {"image/jpeg", "image/png", "image/webp", "image/gif", "application/pdf"}
+INLINE_MIME = {"image/jpeg", "image/png", "image/webp", "image/gif", "application/pdf",
+               "audio/webm", "audio/mp4", "audio/ogg", "audio/mpeg", "audio/aac", "audio/x-m4a"}
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS kv(k TEXT PRIMARY KEY, v TEXT);
@@ -183,9 +184,30 @@ def new_pid() -> str:
     return uuid.uuid4().hex
 
 
-def page_data_json(kind: str, blocks: list, strokes: list, bg: str = "ruled") -> str:
+def clean_marks(marks) -> list:
+    """Audio markers on a handwritten page: where on the page, which recording, and the offset into it."""
+    out = []
+    for m in (marks or [])[:200]:
+        if not isinstance(m, dict):
+            continue
+        try:
+            out.append({"id": str(m.get("id", ""))[:64], "x": round(float(m.get("x", 0))), "y": round(float(m.get("y", 0))),
+                        "fid": str(m.get("fid") or "")[:64], "rid": str(m.get("rid") or "")[:64], "at": max(0, int(m.get("at", 0)))})
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
+def page_data_json(kind: str, blocks: list, strokes: list, bg: str = "ruled", stamp: str = "", marks=None) -> str:
     bg = bg if bg in ("ruled", "grid", "dots", "blank") else "ruled"
-    return json.dumps({"blocks": blocks} if kind == "text" else {"strokes": strokes, "bg": bg}, ensure_ascii=False)
+    if kind == "text":
+        return json.dumps({"blocks": blocks}, ensure_ascii=False)
+    d: dict = {"strokes": strokes, "bg": bg}
+    if stamp:
+        d["stamp"] = str(stamp)[:120]
+    if marks:
+        d["marks"] = clean_marks(marks)
+    return json.dumps(d, ensure_ascii=False)
 
 
 def legacy_pages(typ, body, items, strokes) -> list[dict]:
@@ -199,7 +221,10 @@ def legacy_pages(typ, body, items, strokes) -> list[dict]:
 def page_texts(c, nid: str) -> list[str]:
     out = []
     for r in c.execute("SELECT data FROM pages WHERE note_id=? ORDER BY idx", (nid,)):
-        for b in json.loads(r["data"] or "{}").get("blocks", []):
+        d = json.loads(r["data"] or "{}")
+        if d.get("stamp"):
+            out.append(str(d["stamp"]))
+        for b in d.get("blocks", []):
             if b.get("t") == "text":
                 out.append(str(b.get("v", "")))
             elif b.get("t") == "list":
@@ -584,6 +609,8 @@ class PageIn(BaseModel):
     blocks: list[dict] = Field(default_factory=list, max_length=1000)
     strokes: list = Field(default_factory=list)
     bg: str = Field("ruled", max_length=12)          # ink pages: ruled | grid | dots | blank
+    stamp: str = Field("", max_length=120)           # ink pages: date/time line shown at the top (meeting mode)
+    marks: list[dict] = Field(default_factory=list, max_length=200)   # ink pages: audio markers {id,x,y,fid,rid,at}
 
 
 def files_by_note(c, ids: list[str]) -> dict:
@@ -659,7 +686,7 @@ def put_page(nid: str, pid: str, p: PageIn, _: str = Depends(auth)):
     with db() as c:
         if not c.execute("SELECT 1 FROM pages WHERE id=? AND note_id=?", (pid, nid)).fetchone():
             raise HTTPException(404, "page not found")
-        c.execute("UPDATE pages SET kind=?, data=?, updated=? WHERE id=?", (p.kind, page_data_json(p.kind, p.blocks, p.strokes, p.bg), t, pid))
+        c.execute("UPDATE pages SET kind=?, data=?, updated=? WHERE id=?", (p.kind, page_data_json(p.kind, p.blocks, p.strokes, p.bg, p.stamp, p.marks), t, pid))
         c.execute("UPDATE notes SET updated=? WHERE id=?", (t, nid))
         reindex(c, nid)
     return {"updated": t}
@@ -774,7 +801,7 @@ async def upload(nid: str, file: UploadFile = File(...), _: str = Depends(auth))
         path.unlink(missing_ok=True)
         raise
     name = os.path.basename(file.filename or "file").replace("\x00", "")[:200] or "file"
-    mime = file.content_type or mimetypes.guess_type(name)[0] or "application/octet-stream"
+    mime = (file.content_type or mimetypes.guess_type(name)[0] or "application/octet-stream").split(";")[0].strip().lower()
     thumb = await asyncio.to_thread(process_image, path) if mime.startswith("image/") else False
     size = path.stat().st_size
     with db() as c:
@@ -795,9 +822,33 @@ _SAFE = {"X-Content-Type-Options": "nosniff", "Content-Security-Policy": "sandbo
          "Cache-Control": "private, max-age=31536000, immutable"}
 
 
+def _ranged(path: Path, mime: str, rng: str | None) -> Response:
+    """Byte-range response; Safari/iOS will not play <audio> without it, and seeking needs it everywhere."""
+    size = path.stat().st_size
+    m = re.fullmatch(r"bytes=(\d*)-(\d*)", (rng or "").strip())
+    start, end = 0, size - 1
+    if m and (m.group(1) or m.group(2)):
+        if m.group(1):
+            start = int(m.group(1))
+            end = min(int(m.group(2)), size - 1) if m.group(2) else size - 1
+        else:                                   # "bytes=-N": the last N bytes
+            start = max(0, size - int(m.group(2)))
+        if start > end or start >= size:
+            return Response(status_code=416, headers={"Content-Range": "bytes */%d" % size})
+    with open(path, "rb") as f:
+        f.seek(start)
+        body = f.read(end - start + 1)
+    h = {**_SAFE, "Accept-Ranges": "bytes", "Content-Length": str(len(body))}
+    if m:
+        h["Content-Range"] = "bytes %d-%d/%d" % (start, end, size)
+    return Response(body, status_code=206 if m else 200, media_type=mime, headers=h)
+
+
 @app.get("/api/files/{fid}")
-def get_file(fid: str, _: str = Depends(auth)):
+def get_file(fid: str, request: Request, _: str = Depends(auth)):
     r = _file_row(fid)
+    if r["mime"].startswith("audio/"):
+        return _ranged(UPLOADS / fid, r["mime"], request.headers.get("range"))
     kind = "inline" if r["mime"] in INLINE_MIME else "attachment"
     return FileResponse(UPLOADS / fid, media_type=r["mime"], filename=r["name"],
                         content_disposition_type=kind, headers=_SAFE)
@@ -833,7 +884,7 @@ def md_of(n: dict) -> str:
         if len(n["pages"]) > 1:
             out.append("## صفحه‌ی %d" % i)
         if pg["kind"] == "ink":
-            out.append("(صفحه‌ی دست‌نویس)")
+            out.append("(صفحه‌ی دست‌نویس%s)" % ((" — " + pg["stamp"]) if pg.get("stamp") else ""))
             continue
         for b in pg.get("blocks", []):
             if b.get("t") == "list":
@@ -845,6 +896,9 @@ def md_of(n: dict) -> str:
                 out.append(("## " if b.get("s") == "h" else "") + str(b.get("v", "")))
             elif b.get("t") == "img":
                 out.append("(عکس: %s)" % str(b.get("name", "")))
+            elif b.get("t") == "mark":
+                sec = int(b.get("at", 0) or 0) // 1000
+                out.append("(نشانه‌ی صدا %02d:%02d)" % (sec // 60, sec % 60))
             elif b.get("t") == "draw":
                 out.append("(نقاشی)")
     if n["files"]:
@@ -894,7 +948,8 @@ def _import(z: zipfile.ZipFile, data: dict) -> int:
             for p in praw:   # page contents (backups from phase 7 on); older backups are converted by write_note
                 k = p.get("kind", "text")
                 c.execute("UPDATE pages SET data=? WHERE id=? AND note_id=?",
-                          (page_data_json(k, p.get("blocks", []), p.get("strokes", []), p.get("bg", "ruled")), str(p.get("id", "")), nid))
+                          (page_data_json(k, p.get("blocks", []), p.get("strokes", []), p.get("bg", "ruled"), p.get("stamp", ""), p.get("marks")),
+                           str(p.get("id", "")), nid))
             reindex(c, nid)
             for f in raw.get("files", []):
                 fid = str(f.get("id", ""))
