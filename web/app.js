@@ -29,9 +29,9 @@ document.addEventListener('pointerdown', e => {
 const newId = () => (crypto.randomUUID ? crypto.randomUUID().replace(/-/g, '')
   : Array.from({ length: 32 }, () => Math.floor(Math.random() * 16).toString(16)).join(''));
 
-let notes = [], q = '', first = true, since = 0, fColor = 0, fTag = '';
+let notes = [], q = '', first = true, since = 0, fColor = 0, fTag = '', folders = [], fFolder = localStorage.getItem('ff') || '';
 const timers = {}, lastPush = {};
-try { $('#dt').textContent = new Date().toLocaleDateString('fa-IR', { weekday: 'long', day: 'numeric', month: 'long' }); } catch (e) {}
+let todayStr = ''; try { todayStr = new Date().toLocaleDateString('fa-IR', { weekday: 'long', day: 'numeric', month: 'long' }); } catch (e) {}
 
 /* ---------- Biometric Auth (WebAuthn) ---------- */
 let bioEnabled = localStorage.getItem('bio') === '1';
@@ -80,7 +80,11 @@ function b64u(s) { const b = (s + '='.repeat((4 - s.length % 4) % 4)).replace(/-
 
 /* ---------- API ---------- */
 let tt;
-function say(m) { const t = $('#toast'); t.textContent = m; t.classList.add('on'); clearTimeout(tt); tt = setTimeout(() => t.classList.remove('on'), 2200); }
+function say(m, act) {   // act = { fn, label }: دکمه‌ی «برگردون» کنار پیام (۵ ثانیه)
+  const t = $('#toast'); t.textContent = m; t.classList.toggle('act', !!act);
+  if (act) { const b = document.createElement('button'); b.type = 'button'; b.textContent = act.label || 'برگردون'; b.onclick = () => { clearTimeout(tt); t.classList.remove('on'); act.fn(); }; t.append(b); }
+  t.classList.add('on'); clearTimeout(tt); tt = setTimeout(() => t.classList.remove('on'), act ? 5000 : 2200);
+}
 async function api(path, o = {}) {
   const init = { method: o.method || 'GET', credentials: 'same-origin', headers: {} };
   if (o.json !== undefined) { init.headers['Content-Type'] = 'application/json'; init.body = JSON.stringify(o.json); }
@@ -104,7 +108,7 @@ async function hardRefresh() {
   try { if (!(await fetch('/api/version', { cache: 'no-store' })).ok) throw 0; }
   catch (e) { if (b) b.disabled = false; say('برای رفرش کامل باید به سرور وصل باشی'); return; }
   say('در حال رفرش کامل…');
-  try { await syncDirty(); await kvSet('nc', JSON.stringify({ v: 2, notes, since, del: pendDel })); } catch (e) {}
+  try { await syncDirty(); await kvSet('nc', JSON.stringify({ v: 2, notes, since, del: pendDel, folders })); } catch (e) {}
   try {
     if ('caches' in window) await Promise.all((await caches.keys()).filter(k => /^notes-v\d/.test(k)).map(k => caches.delete(k)));
     await Promise.race([
@@ -147,11 +151,12 @@ setInterval(loadVersion, 300000);
 /* ---------- مدل داده: یادداشت ← صفحه ← بلوک ---------- */
 const mkBlock = t => t === 'list' ? { id: newId(), t: 'list', kind: 'check', items: [] } : { id: newId(), t: 'text', v: '' };
 const mkImg = r => ({ id: newId(), t: 'img', fid: r.id, name: r.name, mime: r.mime });
-function newPage(kind) { return kind === 'ink' ? { id: newId(), kind: 'ink', strokes: [], marks: [], stamp: '' } : { id: newId(), kind: 'text', blocks: [mkBlock('text')] }; }
+function newPage(kind) { return kind === 'ink' ? { id: newId(), kind: 'ink', strokes: [], marks: [], stamp: '', bg: 'ruled' } : { id: newId(), kind: 'text', blocks: [mkBlock('text')], bg: 'ruled' }; }
 function normNote(n) {   // هر چیزی که از سرور یا کش می‌آید را به شکل کامل در می‌آورد
-  n.tags = n.tags || []; n.files = n.files || []; n.live = n.live ? 1 : 0;
+  n.tags = n.tags || []; n.files = n.files || []; n.live = n.live ? 1 : 0; n.folder = n.folder || '';
   if (!n.pages || !n.pages.length) n.pages = [newPage('text')];
   n.pages.forEach(p => {
+    p.bg = p.bg || 'ruled';
     if (p.kind === 'ink') { p.strokes = p.strokes || []; p.marks = p.marks || []; p.stamp = p.stamp || ''; }
     else { p.kind = 'text'; p.blocks = (p.blocks && p.blocks.length) ? p.blocks : [mkBlock('text')]; p.blocks.forEach(b => {
       if (!b.id) b.id = newId();
@@ -159,13 +164,14 @@ function normNote(n) {   // هر چیزی که از سرور یا کش می‌آ
       else if (b.t === 'mark') { b.fid = b.fid || ''; b.rid = b.rid || ''; b.at = b.at || 0; b.dur = b.dur || 0; }
       else if (b.t === 'draw') { b.strokes = b.strokes || []; b.objs = b.objs || []; b.h = b.h || 228; }
       else if (b.t === 'img') { b.fid = b.fid || ''; b.name = b.name || ''; b.mime = b.mime || ''; }
+      else if (b.t === 'table') { b.rows = (b.rows && b.rows.length ? b.rows : [['', ''], ['', '']]).map(r => r.map(c => String(c == null ? '' : c))); const w = Math.max(1, ...b.rows.map(r => r.length)); b.rows.forEach(r => { while (r.length < w) r.push(''); }); b.sum = Array.from({ length: w }, (_, i) => !!(b.sum && b.sum[i])); }
       else { b.t = 'text'; b.v = b.v || ''; }
     }); }
   });
   return n;
 }
 const textPages = n => n.pages.filter(p => p.kind === 'text');
-const noteTexts = n => textPages(n).reduce((a, p) => a.concat(p.blocks.reduce((b, k) => k.t === 'text' ? b.concat(k.v) : k.t === 'list' ? b.concat(k.items.map(i => i.text)) : b.concat(k.name || ''), [])), []);
+const noteTexts = n => textPages(n).reduce((a, p) => a.concat(p.blocks.reduce((b, k) => k.t === 'text' ? b.concat(k.v) : k.t === 'list' ? b.concat(k.items.map(i => i.text)) : k.t === 'table' ? b.concat(k.rows.reduce((a, r) => a.concat(r), [])) : b.concat(k.name || ''), [])), []);
 function autoTitle(n) {
   for (const p of textPages(n)) for (const b of p.blocks) {
     if (b.t === 'text' && b.v && b.v.trim()) return b.v.trim().split('\n')[0].trim().replace(/\s+/g, ' ').slice(0, 20);
@@ -176,7 +182,7 @@ function autoTitle(n) {
 const titleOf = n => n.title || autoTitle(n) || 'بدون عنوان';
 function listStats(n) { let d = 0, t = 0; textPages(n).forEach(p => p.blocks.forEach(b => { if (b.t === 'list' && (b.kind || 'check') === 'check') { t += b.items.length; d += b.items.filter(i => i.done).length; } })); return { d, t }; }
 const hasInk = n => n.pages.some(p => p.kind === 'ink' && p.strokes.length);
-const pageSig = n => JSON.stringify(n.pages.map(p => p.kind === 'ink' ? p.strokes.length + JSON.stringify(p.strokes.filter(s => s.o)) + ':' + (p.marks || []).length : p.blocks.map(b => b.t + (b.strokes ? b.strokes.length + ':' + b.h + JSON.stringify(b.objs || []) : '') + (b.s || '') + (b.v || '') + (b.items ? b.items.map(i => i.text).join('|') : ''))));
+const pageSig = n => JSON.stringify(n.pages.map(p => p.kind === 'ink' ? p.strokes.length + JSON.stringify(p.strokes.filter(s => s.o)) + ':' + (p.marks || []).length : p.blocks.map(b => b.t + (b.strokes ? b.strokes.length + ':' + b.h + JSON.stringify(b.objs || []) : '') + (b.s || '') + (b.v || '') + (b.rows ? JSON.stringify(b.rows) : '') + (b.items ? b.items.map(i => i.text).join('|') : ''))));
 // یادداشتی که فقط عنوان/ساختار خودکار (جلسه، قالب) دارد و کسی چیزی در آن ننوشته، موقع بستن دور ریخته می‌شود
 const isEmptyNote = n => (!n.title || n.title === n._autoT) && !n.files.length && !n.pages.some(p => p.marks && p.marks.length) &&
   (n._tpl ? pageSig(n) === n._tpl : (noteTexts(n).every(x => !String(x).trim()) && !hasInk(n) && n.pages.length <= 1));
@@ -189,10 +195,10 @@ async function push(n) {
   const rev = n._rev || 0, dirty = n.pages.filter(p => p._pd); dirty.forEach(p => { p._pd = false; });
   try {
     const r = await api('/notes/' + n.id, { method: 'PUT', json: {
-      title: n.title, pinned: n.pinned ? 1 : 0, color: n.color, live: n.live ? 1 : 0, ink: n.ink || 0, tags: n.tags || [], remind_at: n.remind_at || null, repeat: n.repeat || 'none',
+      title: n.title, pinned: n.pinned ? 1 : 0, color: n.color, live: n.live ? 1 : 0, ink: n.ink || 0, tags: n.tags || [], remind_at: n.remind_at || null, repeat: n.repeat || 'none', folder: n.folder || '',
       pages: n.pages.map(p => ({ id: p.id, kind: p.kind })) } });
     n.updated = r.updated; lastPush[n.id] = r.updated; n._new = false;
-    for (const p of dirty) await api('/notes/' + n.id + '/pages/' + p.id, { method: 'PUT', json: p.kind === 'ink' ? { kind: 'ink', strokes: p.strokes, bg: p.bg || 'ruled', stamp: p.stamp || '', marks: p.marks || [] } : { kind: 'text', blocks: p.blocks } });
+    for (const p of dirty) await api('/notes/' + n.id + '/pages/' + p.id, { method: 'PUT', json: p.kind === 'ink' ? { kind: 'ink', strokes: p.strokes, bg: p.bg || 'ruled', stamp: p.stamp || '', marks: p.marks || [] } : { kind: 'text', blocks: p.blocks, bg: p.bg || 'ruled' } });
     if ((n._rev || 0) === rev) n._dirty = n.pages.some(p => p._pd);
     persist(); return true;
   } catch (e) { dirty.forEach(p => { p._pd = true; }); if (e.message !== '401' && navigator.onLine) say('ذخیره نشد؛ اتصال را بررسی کن'); return false; }
@@ -205,7 +211,7 @@ const kvSet = (k, v) => idb().then(db => new Promise((res, rej) => { const t = d
 const kvGet = k => idb().then(db => new Promise((res, rej) => { const q = db.transaction('kv').objectStore('kv').get(k); q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error); }));
 const kvDel = k => idb().then(db => new Promise((res, rej) => { const t = db.transaction('kv', 'readwrite'); t.objectStore('kv').delete(k); t.oncomplete = res; t.onerror = () => rej(t.error); }));
 let pendDel = [], pt;
-function persist() { clearTimeout(pt); pt = setTimeout(() => { try { kvSet('nc', JSON.stringify({ v: 2, notes, since, del: pendDel })).catch(() => {}); } catch (e) {} }, 400); }
+function persist() { clearTimeout(pt); pt = setTimeout(() => { try { kvSet('nc', JSON.stringify({ v: 2, notes, since, del: pendDel, folders })).catch(() => {}); } catch (e) {} }, 400); }
 async function loadCache() { try { const c = JSON.parse(await kvGet('nc')); return c && c.v === 2 && Array.isArray(c.notes) && c.since ? c : null; } catch (e) { return null; } }
 async function syncDirty() {
   for (const id of pendDel.slice()) { try { await api('/notes/' + id, { method: 'DELETE' }); pendDel = pendDel.filter(x => x !== id); } catch (e) { break; } }
@@ -219,7 +225,7 @@ async function load() {
   const r = await api('/notes?since=0');
   const dirty = notes.filter(n => n._dirty);
   notes = r.notes.filter(n => !n.deleted && !dirty.some(d => d.id === n.id)).map(normNote).concat(dirty);
-  since = r.now; first = true; render();
+  setFolders(r.folders); since = r.now; first = true; render();
 }
 async function sync(live = false) {
   if ($('#gate').classList.contains('on')) return;
@@ -238,9 +244,9 @@ async function sync(live = false) {
         if (i > -1) notes[i] = normNote(s); else notes.push(normNote(s));
       }
     });
-    since = r.now;
+    setFolders(r.folders); since = r.now;
     if (openChanged && ED.classList.contains('on')) refreshSheet();
-    else if (r.notes.length && !ED.classList.contains('on')) render();
+    else if (!ED.classList.contains('on')) render();
   } catch (e) {}
 }
 document.addEventListener('visibilitychange', () => { if (!document.hidden) sync(); });
@@ -259,6 +265,15 @@ setInterval(liveTick, 1000);
 
 /* ---------- فهرست ---------- */
 const byId = id => notes.find(n => n.id === id);
+function ageLabel(ms) {
+  const t0 = new Date().setHours(0, 0, 0, 0), a = ms >= t0 ? 0 : Math.ceil((t0 - ms) / 864e5);
+  return a === 0 ? 'امروز' : a === 1 ? 'دیروز' : a <= 6 ? 'این هفته' : a <= 30 ? 'این ماه' : 'قدیمی‌تر';
+}
+function thumbHTML(n) {   // پیش‌نمایش کوچک عکس یا نقاشی، فقط اگر وجود داشته باشد
+  for (const p of n.pages) if (p.kind === 'text') for (const b of p.blocks) if (b.t === 'img' && n.files.some(f => f.id === b.fid && f.thumb)) return '<img class="th" loading="lazy" alt="" src="/api/files/' + b.fid + '/thumb">';
+  const ink = n.pages.find(p => p.kind === 'ink' && p.strokes.length);
+  return ink ? '<span class="th">' + skSVG(ink.strokes) + '</span>' : '';
+}
 const ord = () => { const s = notes.slice().sort((a, b) => b.updated - a.updated);
   return s.filter(n => n.pinned).concat(s.filter(n => !n.pinned)); };
 function when(ms) {
@@ -283,7 +298,7 @@ function pv0(n) {
   const parts = [], ls = listStats(n), ft = noteTexts(n).filter(x => String(x).trim())[0], ink = n.pages.find(p => p.kind === 'ink' && p.strokes.length);
   if (ls.t) parts.push('<span class="prog"><i style="width:' + (ls.d / ls.t * 100) + '%"></i></span>' + fa(ls.d) + ' از ' + fa(ls.t));
   if (ft) parts.push(esc(String(ft).replace(/\n/g, ' ').slice(0, 60)));
-  if (ink) parts.push(skSVG(ink.strokes) + (parts.length ? '' : 'نقاشی'));
+  if (ink && !parts.length) parts.push('نقاشی');
   if (!parts.length) parts.push('یادداشت خالی');
   if (n.pages.length > 1) parts.push(fa(n.pages.length) + ' صفحه');
   return parts.join(' · ');
@@ -293,22 +308,23 @@ function rowHTML(n) {
   const lockLabel = n.locked ? 'باز کردن' : 'قفل';
   return '<li class="row' + (n.id === openId ? ' sel' : '') + '" data-id="' + n.id + '" style="--tab:var(--p' + (n.color || 1) + ')"><div class="row-main"><i class="tab"></i><div class="mid"><b>' +
     esc(titleOf(n)) + '</b><div class="pv">' + pv(n) + '</div>' + ((n.tags && n.tags.length) ? '<div class="tgl">' + n.tags.slice(0, 3).map(t => '<i>' + esc(t) + '</i>').join('') + '</div>' : '') + '</div><div class="end"><span class="tm">' + tm +
-    '</span><button class="pb' + (n.pinned ? ' on' : '') + '" aria-label="سنجاق">' + PIN + '</button></div></div><div class="swipe"><button class="lock" data-action="lock" aria-label="' + (n.locked ? 'باز کردن قفل یادداشت' : 'قفل کردن یادداشت') + '"><svg class="ic" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="9" rx="3"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg><span>' + lockLabel + '</span></button><button class="del" data-action="delete" aria-label="حذف یادداشت"><svg class="ic" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3m-9 0 1 13h10l1-13M10 11v5m4-5v5"/></svg><span>حذف</span></button></div></li>';
+    '</span><button class="pb' + (n.pinned ? ' on' : '') + '" aria-label="سنجاق">' + PIN + '</button></div>' + thumbHTML(n) + '</div><div class="swipe"><button class="lock" data-action="lock" aria-label="' + (n.locked ? 'باز کردن قفل یادداشت' : 'قفل کردن یادداشت') + '"><svg class="ic" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="9" rx="3"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg><span>' + lockLabel + '</span></button><button class="del" data-action="delete" aria-label="حذف یادداشت"><svg class="ic" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3m-9 0 1 13h10l1-13M10 11v5m4-5v5"/></svg><span>حذف</span></button></div></li>';
 }
 function render() {
   const list = $('#list'), old = {};
   list.querySelectorAll('.row').forEach(r => old[r.dataset.id] = r.getBoundingClientRect().top);
-  const all = ord().filter(n => (!fColor || n.color === fColor) && (!fTag || (n.tags || []).indexOf(fTag) > -1) &&
+  const all = ord().filter(n => (!fFolder || n.folder === fFolder) && (!fColor || n.color === fColor) && (!fTag || (n.tags || []).indexOf(fTag) > -1) &&
     (!q || norm(n.title + ' ' + (n.tags || []).join(' ') + ' ' + noteTexts(n).join(' ')).indexOf(q) > -1));
   renderFilters();
-  const p = all.filter(n => n.pinned), r = all.filter(n => !n.pinned);
-  let h = '';
-  if (p.length && r.length) h += '<li class="sec">سنجاق‌شده</li>';
-  h += p.map(rowHTML).join('');
-  if (p.length && r.length) h += '<li class="sec">بقیه</li>';
-  h += r.map(rowHTML).join('');
-  list.innerHTML = h || '<li class="empty">' + (q ? 'چیزی پیدا نشد' : 'هنوز یادداشتی نداری. با دکمه‌ی + شروع کن.') + '</li>';
-  $('#cn').textContent = fa(notes.length) + ' یادداشت';
+  let h = '', lastG = '';
+  all.forEach(n => {   // لیست خلوت: ردیف ساده با خط جداکننده، گروه‌بندی بر اساس زمان
+    const g = n.pinned ? 'سنجاق‌شده' : ageLabel(n.updated);
+    if (g !== lastG) { h += '<li class="sec">' + g + '</li>'; lastG = g; }
+    h += rowHTML(n);
+  });
+  list.innerHTML = h || '<li class="empty">' + (q ? 'چیزی پیدا نشد' : fFolder ? 'این پوشه خالی است.' : 'هنوز یادداشتی نداری. با دکمه‌ی + شروع کن.') + '</li>';
+  renderHead(all.length); renderFolderUI();
+  if (isWide()) list.querySelectorAll('.row').forEach(el => { el.draggable = true; });
   list.querySelectorAll('.row').forEach((el, i) => {
     if (first) { el.style.setProperty('--i', i); el.classList.add('in'); }
     else if (old[el.dataset.id] != null) {
@@ -334,8 +350,14 @@ $('#list').addEventListener('click', e => {
   openEd(n.id);
 });
 
+async function restoreNote(n) {
+  n.deleted = 0; n._new = false; n.updated = Date.now();
+  if (await push(n)) { if (!notes.includes(n)) notes.push(n); render(); say('برگشت'); } else say('بازگردانی نشد؛ از سطل زباله امتحان کن');
+}
 async function delNote(n) {
   clearTimeout(timers[n.id]); delete timers[n.id];
+  const el = $('.row[data-id="' + n.id + '"]'), a = el && anim(el, [{ opacity: 1, transform: 'none' }, { opacity: 0, transform: 'scale(.9)' }], { duration: 220, easing: 'ease-in', fill: 'forwards' });
+  if (a) await a.finished.catch(() => {});
   const i = notes.indexOf(n); if (i > -1) notes.splice(i, 1);
   if (openId === n.id) { openId = null; ED.classList.remove('on'); document.documentElement.classList.remove('lock'); }   // یادداشتِ بازشده را حذف کردی: پنل کار خالی می‌شود
   render();
@@ -343,7 +365,7 @@ async function delNote(n) {
     try { await api('/notes/' + n.id, { method: 'DELETE' }); }
     catch (e) { pendDel.push(n.id); persist(); say('حذف بعد از اتصال انجام می‌شود'); return; }
   }
-  say('به سطل زباله رفت');
+  say('به سطل زباله رفت', { fn: () => restoreNote(n) });
 }
 function toggleLock(n, row) {
   n.locked = !n.locked;
@@ -393,9 +415,169 @@ $('#fl').onclick = e => {
   if (c) fColor = fColor === +c.dataset.c ? 0 : +c.dataset.c; else if (t) fTag = fTag === t.dataset.t ? '' : t.dataset.t; else return;
   render();
 };
-$('#sb').onclick = () => { const b = $('#bar'); b.classList.toggle('s');
+$('#sb').onclick = () => { const b = $('#bar'); b.classList.toggle('s'); document.documentElement.classList.toggle('sopen', b.classList.contains('s'));
   if (b.classList.contains('s')) setTimeout(() => $('#q').focus(), 200); else { q = ''; fColor = 0; fTag = ''; $('#q').value = ''; render(); } };
 $('#q').oninput = function () { q = norm(this.value.trim()); render(); };
+
+/* ---------- لینک اشتراک فقط‌خواندنی (۲.۵) ---------- */
+const SHS = $('#shs'); let shNote = null, shDays = 7;
+const shWhen = ms => ms ? new Date(ms).toLocaleDateString('fa-IR', { month: 'long', day: 'numeric' }) : 'بدون انقضا';
+async function loadShares() {
+  try {
+    const r = await api('/shares'); $('#mshc').textContent = r.shares.length ? fa(r.shares.length) : '';
+    $('#shl').innerHTML = r.shares.map(s => '<li class="bki" data-id="' + s.id + '"><span><b>' + esc(s.title || 'بدون عنوان') + '</b><small>تا ' + shWhen(s.expires) + (s.has_pw ? ' · رمزدار' : '') + ' · ' + fa(s.views) + ' بازدید</small></span><button class="sm" data-a="rv" type="button">باطل کن</button></li>').join('') || '<li class="empty">لینک فعالی نداری</li>';
+  } catch (e) { $('#shl').innerHTML = '<li class="empty">برای دیدن لینک‌ها باید به سرور وصل باشی</li>'; }
+}
+function openShare(n) {
+  shNote = n; $('#shnew').hidden = !n; $('#shres').hidden = true; $('#shp').value = ''; $('#shgo').disabled = false; $('#shgo').hidden = false; OS.classList.remove('on'); MS.classList.remove('on'); SHS.classList.add('on'); loadShares();
+}
+$('#oshr').onclick = () => openShare(cn()); $('#mshl').onclick = () => openShare(null);
+$('#shd').onclick = e => { const b = e.target.closest('[data-d]'); if (!b) return; shDays = +b.dataset.d; $$('#shd .ft').forEach(x => x.classList.toggle('on', x === b)); };
+$('#shgo').onclick = async function () {
+  if (!shNote) return; this.disabled = true;
+  try {
+    if (shNote._new || shNote._dirty) await push(shNote);
+    const r = await api('/notes/' + shNote.id + '/shares', { method: 'POST', json: { days: shDays || null, password: $('#shp').value } });
+    $('#shu').value = location.origin + r.path; $('#shres').hidden = false; this.hidden = true; $('#shu').select(); loadShares();
+  } catch (e) { say(e.message || 'لینک ساخته نشد'); this.disabled = false; }
+};
+$('#shcp').onclick = async () => { try { await navigator.clipboard.writeText($('#shu').value); say('کپی شد'); } catch (e) { $('#shu').select(); say('لینک را انتخاب کردم؛ کپی کن'); } };
+$('#shsh').onclick = () => { if (navigator.share) navigator.share({ title: 'یادداشت', url: $('#shu').value }).catch(() => {}); else $('#shcp').click(); };
+$('#shl').onclick = async e => {
+  const b = e.target.closest('[data-a="rv"]'); if (!b) return;
+  if (!b.classList.contains('arm')) { b.classList.add('arm'); b.textContent = 'مطمئنی؟'; setTimeout(() => { b.classList.remove('arm'); b.textContent = 'باطل کن'; }, 3000); return; }
+  try { await api('/shares/' + b.closest('.bki').dataset.id, { method: 'DELETE' }); say('لینک باطل شد'); loadShares(); } catch (err) { say('باطل نشد'); }
+};
+
+/* ---------- کارهای جلسه (۲.۵) ---------- */
+const TKS = $('#tks'), TKP = $('#tkp'); let tasks = [], tkEdit = null, tkDue = 'none', tkSt = 'todo';
+const ST_FA = { todo: 'انجام‌نشده', doing: 'در حال انجام', done: 'انجام شد' };
+const dayStart = (d = Date.now()) => new Date(d).setHours(0, 0, 0, 0);
+const dueLabel = ms => ms ? new Date(ms).toLocaleString('fa-IR', { weekday: 'short', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '';
+async function loadTasks() {
+  try { const r = await api('/tasks'); tasks = r.tasks; kvSet('tk', JSON.stringify(tasks)).catch(() => {}); }
+  catch (e) { if (e.message !== '401') { try { tasks = JSON.parse(await kvGet('tk') || '[]'); } catch (x) {} } }
+  const open = tasks.filter(t => t.status !== 'done').length; $('#mtkc').textContent = open ? fa(open) : '';
+}
+function tkSection(list, title, cls) {
+  return list.length ? '<h4 class="tks ' + (cls || '') + '">' + title + ' <em>' + fa(list.length) + '</em></h4>' + list.map(t => '<div class="tkr' + (t.status === 'done' ? ' d' : '') + '" data-id="' + t.id + '"><button class="tkc" data-a="ck" type="button" aria-label="انجام شد"><svg class="ic" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></button><button class="tkm" data-a="go" type="button"><span class="tkx">' + esc(t.text) + '</span><small>' + esc(t.title || 'بدون عنوان') + (t.owner ? ' · ' + esc(t.owner) : '') + (t.due ? ' · ' + dueLabel(t.due) : '') + (t.status === 'doing' ? ' · در حال انجام' : '') + '</small></button><button class="tke" data-a="ed" type="button" aria-label="ویرایش کار">⋯</button></div>').join('') : '';
+}
+function drawTasks() {
+  const now = Date.now(), t0 = dayStart(), t1 = t0 + 864e5, open = tasks.filter(t => t.status !== 'done'), by = (a, b) => (a.due || 9e15) - (b.due || 9e15);
+  const late = open.filter(t => t.due && t.due < now).sort(by), today = open.filter(t => t.due && t.due >= now && t.due < t1).sort(by), later = open.filter(t => t.due && t.due >= t1).sort(by), none = open.filter(t => !t.due), done = tasks.filter(t => t.status === 'done').sort((a, b) => b.updated - a.updated).slice(0, 30);
+  $('#tkl').innerHTML = tkSection(today, 'امروز') + tkSection(late, 'عقب‌افتاده', 'late') + tkSection(later, 'بعداً') + tkSection(none, 'بدون موعد') + tkSection(done, 'انجام‌شده') || '<p class="empty">هنوز کاری نداری. در صورت‌جلسه روی یک خط بزن و از منوی Aa «تبدیل به کار» را انتخاب کن.</p>';
+}
+async function openTasks() { MS.classList.remove('on'); TKP.hidden = false; anim(TKP, [{ transform: 'translateY(8%)', opacity: 0 }, { transform: 'none', opacity: 1 }], { duration: 260, easing: 'cubic-bezier(.2,.9,.3,1)' }); drawTasks(); await loadTasks(); drawTasks(); }
+$('#mtk').onclick = openTasks; $('#tkx').onclick = () => { TKP.hidden = true; };
+function fillTask(t) {
+  tkEdit = t; $('#tkh').textContent = t.id ? 'ویرایش کار' : 'کار جدید'; $('#tkt').value = t.text || ''; $('#tko').value = t.owner || ''; tkSt = t.status || 'todo'; tkDue = t.due ? 'custom' : 'none';
+  const d = t.due ? new Date(t.due - new Date(t.due).getTimezoneOffset() * 6e4).toISOString().slice(0, 16) : ''; $('#tkdt').value = d;
+  $$('#tkd .ft').forEach(x => x.classList.toggle('on', x.dataset.q === tkDue)); $$('#tkst .ft').forEach(x => x.classList.toggle('on', x.dataset.s === tkSt)); $('#tkdel').hidden = !t.id; TKS.classList.add('on'); setTimeout(() => $('#tkt').focus(), 120);
+}
+$('#tkd').onclick = e => {
+  const b = e.target.closest('[data-q]'); if (!b) return; tkDue = b.dataset.q; $$('#tkd .ft').forEach(x => x.classList.toggle('on', x === b));
+  const at = (days, h) => { const d = new Date(dayStart() + days * 864e5); d.setHours(h, 0, 0, 0); return d.getTime() - d.getTimezoneOffset() * 6e4; };
+  $('#tkdt').value = tkDue === 'none' ? '' : new Date(tkDue === 'today' ? at(0, 17) : tkDue === 'tom' ? at(1, 9) : at(7, 9)).toISOString().slice(0, 16);
+};
+$('#tkdt').oninput = () => { tkDue = 'custom'; $$('#tkd .ft').forEach(x => x.classList.remove('on')); };
+$('#tkst').onclick = e => { const b = e.target.closest('[data-s]'); if (!b) return; tkSt = b.dataset.s; $$('#tkst .ft').forEach(x => x.classList.toggle('on', x === b)); };
+async function saveTask(t) {
+  const id = t.id || newId(), body = { note_id: t.note_id, page_id: t.page_id || '', block_id: t.block_id || '', text: t.text, owner: t.owner || '', due: t.due || null, status: t.status || 'todo', fid: t.fid || '', at: t.at == null ? null : t.at };
+  if (!navigator.onLine) { say('برای ثبت کار اینترنت لازم است'); return false; }
+  try { await api('/tasks/' + id, { method: 'PUT', json: body }); await loadTasks(); if (!TKP.hidden) drawTasks(); return true; } catch (e) { say(e.message || 'ذخیره نشد'); return false; }
+}
+$('#tksv').onclick = async () => {
+  const text = $('#tkt').value.trim(); if (!text) { $('#tkt').focus(); return; }
+  const due = $('#tkdt').value && tkDue !== 'none' ? new Date($('#tkdt').value).getTime() : null;
+  if (await saveTask(Object.assign({}, tkEdit, { text, owner: $('#tko').value.trim(), due, status: tkSt }))) { TKS.classList.remove('on'); say('کار ثبت شد'); }
+};
+$('#tkdel').onclick = async () => { if (!tkEdit || !tkEdit.id) return; try { await api('/tasks/' + tkEdit.id, { method: 'DELETE' }); TKS.classList.remove('on'); await loadTasks(); drawTasks(); } catch (e) { say('حذف نشد'); } };
+$('#tkn').onclick = () => { const n = cn(); if (!n) { say('اول یک یادداشت را باز کن و از آن‌جا کار بساز'); return; } fillTask({ note_id: n.id, text: '' }); };
+function jumpTask(t) {
+  const n = byId(t.note_id); if (!n) { say('یادداشت این کار پیدا نشد'); return; }
+  TKP.hidden = true; const k = Math.max(0, n.pages.findIndex(p => p.id === t.page_id)); openEd(n.id, k);
+  setTimeout(() => {
+    const pg = n.pages[k], bi = pg && pg.kind === 'text' ? pg.blocks.findIndex(b => b.id === t.block_id) : -1, el = bi > -1 && pages.querySelector('[data-bi="' + bi + '"]');
+    if (el) { el.scrollIntoView({ block: 'center', behavior: RM.matches ? 'auto' : 'smooth' }); el.classList.add('flash'); setTimeout(() => el.classList.remove('flash'), 1800); }
+    if (t.fid && t.at != null) playMark(n, { fid: t.fid, at: t.at, dur: 0 });   // اگر ضبط داشت، همان لحظه‌ی صدا
+  }, 450);
+}
+$('#tkl').onclick = async e => {
+  const row = e.target.closest('.tkr'), b = e.target.closest('[data-a]'); if (!row || !b) return; const t = tasks.find(x => x.id === row.dataset.id); if (!t) return;
+  if (b.dataset.a === 'go') jumpTask(t);
+  else if (b.dataset.a === 'ed') fillTask(t);
+  else if (b.dataset.a === 'ck') { row.classList.toggle('d'); await saveTask(Object.assign({}, t, { status: t.status === 'done' ? 'todo' : 'done' })); }
+};
+setTimeout(loadTasks, 2500);
+
+/* ---------- پوشه‌ها (۲.۲) ---------- */
+const FOS = $('#fos'), folderName = id => (folders.find(f => f.id === id) || { name: 'همه' }).name;
+let moveId = null, lpFired = false;
+function setFolders(list) { if (!list) return; folders = list.filter(f => !f.deleted); if (fFolder && !folders.some(f => f.id === fFolder)) { fFolder = ''; localStorage.setItem('ff', ''); } }
+function renderHead(n) {
+  $('#dt').textContent = fFolder ? folderName(fFolder) : 'همه‌ی یادداشت‌ها'; $('#cn').textContent = [todayStr, fa(n) + ' یادداشت'].filter(Boolean).join(' · ');
+}
+const fCount = id => notes.filter(n => !id || n.folder === id).length;
+function foldersHTML(move) {
+  const it = (id, name) => '<div class="fi' + ((move ? (byId(moveId) || {}).folder === id : fFolder === id) ? ' on' : '') + '" data-f="' + esc(id) + '"><button class="fn" type="button">' + esc(name) + '<em>' + fa(fCount(id)) + '</em></button>' +
+    (id && !move ? '<button class="fe" data-a="ren" type="button" aria-label="تغییر نام پوشه">✎</button><button class="fe" data-a="del" type="button" aria-label="حذف پوشه">×</button>' : '') + '</div>';
+  return it('', 'همه') + folders.map(f => it(f.id, f.name)).join('') + '<form class="fnew"><input maxlength="40" placeholder="+ پوشه‌ی تازه" enterkeyhint="done" aria-label="نام پوشه‌ی تازه"></form>';
+}
+function renderFolderUI() {
+  const keep = document.activeElement && document.activeElement.closest('.fnew') ? document.activeElement : null; if (keep) return;
+  $('#fcl').innerHTML = foldersHTML(false); $('#fosl').innerHTML = foldersHTML(!!moveId);
+  $('#fost').textContent = moveId ? 'انتقال «' + titleOf(byId(moveId) || {}) + '» به…' : 'پوشه‌ها';
+}
+function moveNote(n, fid) {
+  n.folder = fid || ''; push(n); render(); say(fid ? 'به پوشه‌ی «' + folderName(fid) + '» رفت' : 'از پوشه بیرون آمد');
+}
+async function folderClick(e) {
+  const fi = e.target.closest('.fi'); if (!fi) return; const id = fi.dataset.f, a = e.target.closest('[data-a]');
+  if (a && a.dataset.a === 'ren') {
+    const nm = (prompt('نام تازه‌ی پوشه', folderName(id)) || '').trim().slice(0, 40); if (!nm) return;
+    try { await api('/folders/' + id, { method: 'PUT', json: { name: nm, sort: folders.findIndex(f => f.id === id) } }); folders.find(f => f.id === id).name = nm; render(); } catch (err) { say('تغییر نام نشد؛ اتصال را بررسی کن'); } return;
+  }
+  if (a && a.dataset.a === 'del') {
+    if (!a.classList.contains('arm')) { a.classList.add('arm'); a.textContent = 'حذف؟'; setTimeout(() => { a.classList.remove('arm'); a.textContent = '×'; }, 3000); return; }
+    try { await api('/folders/' + id, { method: 'DELETE' }); notes.forEach(n => { if (n.folder === id) n.folder = ''; }); folders = folders.filter(f => f.id !== id); if (fFolder === id) { fFolder = ''; localStorage.setItem('ff', ''); } render(); say('پوشه حذف شد؛ یادداشت‌هایش به «همه» برگشتند'); }
+    catch (err) { say('حذف نشد؛ اتصال را بررسی کن'); } return;
+  }
+  if (!e.target.closest('.fn')) return;
+  if (moveId) { const n = byId(moveId); moveId = null; FOS.classList.remove('on'); if (n) moveNote(n, id); return; }
+  fFolder = id; localStorage.setItem('ff', id); FOS.classList.remove('on'); render();
+}
+async function folderNew(e) {
+  const f = e.target.closest('.fnew'); if (!f) return; e.preventDefault();
+  const inp = f.querySelector('input'), nm = inp.value.trim().slice(0, 40); if (!nm) return;
+  const id = newId();
+  try { await api('/folders/' + id, { method: 'PUT', json: { name: nm, sort: folders.length } }); folders.push({ id, name: nm }); inp.value = ''; inp.blur(); render();
+    if (moveId) { const n = byId(moveId); moveId = null; FOS.classList.remove('on'); if (n) moveNote(n, id); } } catch (err) { say('ساخته نشد؛ اتصال را بررسی کن'); }
+}
+[$('#fcl'), $('#fosl')].forEach(el => { el.addEventListener('click', folderClick); el.addEventListener('submit', folderNew); });
+$('.dt').onclick = () => {
+  if (isWide()) { const o = !document.documentElement.classList.contains('fcol-open'); document.documentElement.classList.toggle('fcol-open', o); localStorage.setItem('fc', o ? '1' : '0'); }
+  else { moveId = null; renderFolderUI(); FOS.classList.add('on'); }
+};
+document.documentElement.classList.toggle('fcol-open', localStorage.getItem('fc') === '1');
+FOS.querySelector('.bd').addEventListener('click', () => { moveId = null; });
+// کشیدن کارت یادداشت روی یک پوشه (دسکتاپ)؛ روی گوشی: نگه داشتن کارت، بعد انتخاب پوشه
+$('#list').addEventListener('dragstart', e => { const r = e.target.closest('.row'); if (r) { e.dataTransfer.setData('text/plain', r.dataset.id); e.dataTransfer.effectAllowed = 'move'; } });
+$('#fcl').addEventListener('dragover', e => { const f = e.target.closest('.fi'); if (f) { e.preventDefault(); $$('#fcl .fi.drop').forEach(x => x.classList.remove('drop')); f.classList.add('drop'); } });
+$('#fcl').addEventListener('dragleave', e => { if (!e.relatedTarget || !e.relatedTarget.closest || !e.relatedTarget.closest('.fi')) $$('#fcl .fi.drop').forEach(x => x.classList.remove('drop')); });
+$('#fcl').addEventListener('drop', e => { const f = e.target.closest('.fi'); if (!f) return; e.preventDefault(); f.classList.remove('drop'); const n = byId(e.dataTransfer.getData('text/plain')); if (n) moveNote(n, f.dataset.f); });
+let lpT = 0, lpX = 0, lpY = 0;
+$('#list').addEventListener('pointerdown', e => {
+  const r = e.target.closest('.row'); if (!r || e.pointerType === 'mouse' || e.target.closest('.swipe')) return; lpX = e.clientX; lpY = e.clientY; lpFired = false;
+  lpT = setTimeout(() => { lpFired = true; moveId = r.dataset.id; renderFolderUI(); FOS.classList.add('on'); if (navigator.vibrate) { try { navigator.vibrate(10); } catch (x) {} } }, 520);
+});
+['pointerup', 'pointercancel'].forEach(ev => $('#list').addEventListener(ev, () => clearTimeout(lpT)));
+$('#list').addEventListener('pointermove', e => { if (Math.abs(e.clientX - lpX) + Math.abs(e.clientY - lpY) > 10) clearTimeout(lpT); });
+$('#list').addEventListener('click', e => { if (lpFired) { lpFired = false; e.stopImmediatePropagation(); e.preventDefault(); } }, true);
+
+/* جستجوی پایین صفحه روی گوشی (دسترس انگشت شست)؛ روی دسکتاپ داخل نوار بالا می‌ماند */
+const SF = $('.sf'), placeSf = () => (isWide() ? $('#bar') : document.body).appendChild(SF);
+placeSf(); WMQ.addEventListener('change', () => { placeSf(); render(); });
+$('#sfab').onclick = () => $('#sb').click();
 
 /* ---------- افزودن ---------- */
 const fw = $('#fw'), fab = $('#fab');
@@ -642,8 +824,14 @@ function textPage(n, pg, f) {
     const fl = n.files.find(f => f.id === blk.fid);
     if (fl && fl.mime.indexOf('image/') === 0 && fl.mime !== 'image/svg+xml') {
       const im = document.createElement('img'); im.src = '/api/files/' + fl.id + '/thumb'; im.alt = fl.name || ''; im.loading = 'lazy';
-      im.onclick = () => openView(n, n.files.indexOf(fl)); d.appendChild(im);
-      d._fit = () => { if (im.offsetHeight) d.style.height = Math.ceil((im.offsetHeight + 8) / 38) * 38 + 'px'; }; im.onload = d._fit;
+      const wr = document.createElement('span'), ov = document.createElement('canvas'); wr.className = 'imw'; ov.className = 'annv'; ov.hidden = true; wr.append(im, ov);
+      im.onclick = () => openView(n, n.files.indexOf(fl), im); d.appendChild(wr);
+      d._ann = () => {   // علامت‌های قلم، لایه‌ی جدا روی عکس
+        const S = blk.ann && blk.ann.strokes; ov.hidden = !(S && S.length); if (ov.hidden || !im.clientWidth) return;
+        const dpr = window.devicePixelRatio || 1; ov.width = Math.round(im.clientWidth * dpr); ov.height = Math.round(im.clientHeight * dpr);
+        paintInk(ov.getContext('2d'), S, ov.width / 1000, PHOTO_PEN);
+      };
+      d._fit = () => { if (im.offsetHeight) d.style.height = Math.ceil((im.offsetHeight + 8) / 38) * 38 + 'px'; d._ann(); }; im.onload = d._fit;
     } else {
       const b = document.createElement('button'); b.type = 'button'; b.className = 'ibf';
       b.innerHTML = '<b>' + esc(fl ? ext(fl) : '—') + '</b><span>' + esc(fl ? fl.name : (blk.name || 'فایل حذف شد')) + '</span>';
@@ -653,10 +841,63 @@ function textPage(n, pg, f) {
     x.onclick = e => { e.stopPropagation(); pg.blocks.splice(bi, 1); if (!pg.blocks.length) pg.blocks.push(mkBlock('text')); commit(); draw(); };
     d.appendChild(x); return d;
   }
+  /* جدول (۲.۳): بلوک table = { rows: [[...]], sum: [بولین برای هر ستون] }؛ Enter ردیف تازه می‌سازد */
+  const toNum = v => { const t = String(v).replace(/[۰-۹]/g, d => '۰۱۲۳۴۵۶۷۸۹'.indexOf(d)).replace(/[٠-٩]/g, d => '٠١٢٣٤٥٦٧٨٩'.indexOf(d)).replace(/[,٬،\s]/g, '').replace(/[٫]/g, '.'); return /^-?\d+(\.\d+)?$/.test(t) ? parseFloat(t) : null; };
+  const fmtSum = x => fa((Math.round(x * 1e6) / 1e6).toLocaleString('en-US')).replace(/,/g, '٬').replace('.', '٫');
+  function tableEl(blk, bi) {
+    const wrap = document.createElement('div'); wrap.className = 'tbw'; wrap.dataset.bi = bi;
+    const ncol = () => blk.rows[0].length, again = () => { commit(); build(); };
+    const sumOf = c => { let t = 0, k = 0; blk.rows.forEach(r => { const v = toNum(r[c]); if (v != null) { t += v; k++; } }); return k ? fmtSum(t) : '—'; };
+    const upSums = () => wrap.querySelectorAll('.tsum').forEach(e => { e.textContent = sumOf(+e.dataset.c); });
+    const focusCell = (r, c) => { const i = wrap.querySelector('input[data-r="' + r + '"][data-c="' + c + '"]'); if (i) { i.focus(); i.setSelectionRange(i.value.length, i.value.length); } };
+    const menu = (anchor, items) => {
+      document.querySelectorAll('.tmenu').forEach(m => m.remove());
+      const m = document.createElement('div'), r0 = anchor.getBoundingClientRect(); m.className = 'tmenu';
+      items.forEach(it => { if (!it) return; const b = document.createElement('button'); b.type = 'button'; b.textContent = it[0]; if (it[2]) b.className = 'dl'; b.onpointerdown = e => e.preventDefault(); b.onclick = () => { m.remove(); it[1](); }; m.appendChild(b); });
+      document.body.appendChild(m); const w = m.offsetWidth, h = m.offsetHeight;
+      m.style.left = Math.max(6, Math.min(innerWidth - w - 6, r0.left + r0.width / 2 - w / 2)) + 'px'; m.style.top = (r0.bottom + 6 + h > innerHeight ? Math.max(6, r0.top - h - 6) : r0.bottom + 6) + 'px';
+      setTimeout(() => document.addEventListener('pointerdown', function f(e) { if (!m.contains(e.target)) { m.remove(); document.removeEventListener('pointerdown', f); } }), 0);
+    };
+    const swap = (arr, i, j) => { if (j < 0 || j >= arr.length) return false; const x = arr[i]; arr[i] = arr[j]; arr[j] = x; return true; };
+    function build() {
+      wrap.textContent = ''; const sc = document.createElement('div'); sc.className = 'tbs'; const tb = document.createElement('table'); tb.className = 'tbl';
+      const hr = tb.insertRow(); hr.className = 'tbh'; hr.insertCell().className = 'cn';
+      for (let c = 0; c < ncol(); c++) {
+        const th = hr.insertCell(), b = document.createElement('button'); b.type = 'button'; b.className = 'hdl'; b.setAttribute('aria-label', 'تنظیمات ستون ' + fa(c + 1)); b.innerHTML = ico('M12 6h.01M12 12h.01M12 18h.01'); th.appendChild(b);
+        b.onclick = () => menu(b, [
+          ['افزودن ستون سمت راست', () => { blk.rows.forEach(r => r.splice(c, 0, '')); blk.sum.splice(c, 0, false); again(); }],
+          ['افزودن ستون سمت چپ', () => { blk.rows.forEach(r => r.splice(c + 1, 0, '')); blk.sum.splice(c + 1, 0, false); again(); }],
+          c > 0 ? ['انتقال به راست', () => { blk.rows.forEach(r => swap(r, c, c - 1)); swap(blk.sum, c, c - 1); again(); }] : null,
+          c < ncol() - 1 ? ['انتقال به چپ', () => { blk.rows.forEach(r => swap(r, c, c + 1)); swap(blk.sum, c, c + 1); again(); }] : null,
+          [blk.sum[c] ? 'حذف جمع پایین ستون' : 'جمع پایین ستون', () => { blk.sum[c] = !blk.sum[c]; again(); }],
+          ncol() > 1 ? ['حذف ستون', () => { blk.rows.forEach(r => r.splice(c, 1)); blk.sum.splice(c, 1); again(); }, 1] : null]);
+      }
+      blk.rows.forEach((row, r) => {
+        const tr = tb.insertRow(), hc = tr.insertCell(); hc.className = 'rh'; const hb = document.createElement('button'); hb.type = 'button'; hb.setAttribute('aria-label', 'تنظیمات ردیف ' + fa(r + 1)); hb.innerHTML = ico('M5 9h14M5 15h14'); hc.appendChild(hb);
+        hb.onclick = () => menu(hb, [
+          ['افزودن ردیف بالا', () => { blk.rows.splice(r, 0, Array(ncol()).fill('')); again(); }],
+          ['افزودن ردیف پایین', () => { blk.rows.splice(r + 1, 0, Array(ncol()).fill('')); again(); }],
+          r > 0 ? ['انتقال به بالا', () => { swap(blk.rows, r, r - 1); again(); }] : null,
+          r < blk.rows.length - 1 ? ['انتقال به پایین', () => { swap(blk.rows, r, r + 1); again(); }] : null,
+          blk.rows.length > 1 ? ['حذف ردیف', () => { blk.rows.splice(r, 1); again(); }, 1] : null]);
+        row.forEach((val, c) => {
+          const td = tr.insertCell(), inp = document.createElement('input'); inp.value = val; inp.dir = 'auto'; inp.dataset.r = r; inp.dataset.c = c; inp.enterKeyHint = 'next'; inp.setAttribute('aria-label', 'سلول ' + fa(r + 1) + '، ' + fa(c + 1)); td.appendChild(inp);
+          inp.oninput = () => { blk.rows[r][c] = inp.value; upSums(); commit(); };
+          inp.onkeydown = e => {
+            if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); blk.rows.splice(r + 1, 0, Array(ncol()).fill('')); again(); focusCell(r + 1, c); }
+            else if (e.key === 'Backspace' && !inp.value && blk.rows.length > 1 && blk.rows[r].every(x => !x)) { e.preventDefault(); blk.rows.splice(r, 1); again(); focusCell(Math.max(0, r - 1), c); }
+          };
+        });
+      });
+      if (blk.sum.some(Boolean)) { const tr = tb.insertRow(); tr.className = 'tf'; tr.insertCell().className = 'cn'; blk.sum.forEach((on, c) => { const td = tr.insertCell(); if (on) { td.className = 'tsum'; td.dataset.c = c; td.textContent = sumOf(c); } }); }
+      sc.appendChild(tb); wrap.appendChild(sc);
+    }
+    build(); return wrap;
+  }
   function draw() {
     if (!pg.blocks.length || pg.blocks[pg.blocks.length - 1].t !== 'text') pg.blocks.push(mkBlock('text'));   // همیشه زیر آخرین بلوک جا برای نوشتن هست
     box.innerHTML = '';
-    pg.blocks.forEach((blk, bi) => box.appendChild(blk.t === 'list' ? (blk.kind === 'bullet' || blk.kind === 'number' ? bulletEl(blk, bi) : listEl(blk, bi)) : blk.t === 'draw' ? drawEl(blk, commit, () => { pg.blocks.splice(pg.blocks.indexOf(blk), 1); commit(); draw(); }) : blk.t === 'img' ? imgEl(blk, bi) : blk.t === 'mark' ? markEl(blk, bi) : textEl(blk, bi)));
+    pg.blocks.forEach((blk, bi) => box.appendChild(blk.t === 'list' ? (blk.kind === 'bullet' || blk.kind === 'number' ? bulletEl(blk, bi) : listEl(blk, bi)) : blk.t === 'draw' ? drawEl(blk, commit, () => { pg.blocks.splice(pg.blocks.indexOf(blk), 1); commit(); draw(); }) : blk.t === 'img' ? imgEl(blk, bi) : blk.t === 'table' ? tableEl(blk, bi) : blk.t === 'mark' ? markEl(blk, bi) : textEl(blk, bi)));
     fitAll();
   }
   box.addEventListener('focusin', e => { if (e.target.matches('textarea,input')) { active = e.target; setTimeout(() => e.target.scrollIntoView({ block: 'nearest' }), 80); } });
@@ -672,7 +913,7 @@ function textPage(n, pg, f) {
       pg.blocks.splice(bi, 1, ...repl);
     } else if (act && act.closest('.lb')) { focusIdx = +act.closest('.lb').dataset.bi + 1; pg.blocks.splice(focusIdx, 0, blk); }
     else { pg.blocks.push(blk); focusIdx = pg.blocks.length - 1; }
-    if ((blk.t === 'img' || blk.t === 'mark' || blk.t === 'draw') && pg.blocks[focusIdx] === blk) { pg.blocks.splice(focusIdx + 1, 0, mkBlock('text')); focusIdx++; }
+    if ((blk.t === 'img' || blk.t === 'mark' || blk.t === 'draw' || blk.t === 'table') && pg.blocks[focusIdx] === blk) { pg.blocks.splice(focusIdx + 1, 0, mkBlock('text')); focusIdx++; }
     commit(); draw(); focusAt(focusIdx);
   }
   function insertText(str) {
@@ -708,6 +949,16 @@ function textPage(n, pg, f) {
     b.onpointerdown = e => e.preventDefault(); b.onmousedown = e => e.preventDefault();
     b.onclick = () => { fm.classList.remove('on'); aa.classList.remove('on'); fn(); }; fm.appendChild(b);
   };
+  FI(ico('M5 12l4 4 10-10M5 20h14'), 'تبدیل این خط به کار', () => {   // خطی که مکان‌نما در آن است (یا ردیف لیست)، «کار» می‌شود
+    const act = document.activeElement, bl = act && act.closest ? act.closest('[data-bi]') : null; if (!bl) { say('اول روی یک خط بزن'); return; }
+    const bi = +bl.dataset.bi, b = pg.blocks[bi]; let text = '';
+    if (b && b.t === 'text' && act.classList.contains('tb-t')) { const v = act.value, p = act.selectionStart == null ? 0 : act.selectionStart, s0 = v.lastIndexOf('\n', p - 1) + 1, e0 = v.indexOf('\n', p); text = v.slice(s0, e0 < 0 ? v.length : e0).trim(); }
+    else if (b && b.t === 'list' && act.value != null) text = String(act.value).trim();
+    if (!text) { say('این خط خالی است'); return; }
+    let mk = null; for (let i = bi - 1; i >= 0 && !mk; i--) if (pg.blocks[i].t === 'mark' && pg.blocks[i].fid) mk = pg.blocks[i];
+    fillTask({ note_id: n.id, page_id: pg.id, block_id: b.id, text, fid: mk ? mk.fid : '', at: mk ? mk.at : null });
+  });
+  FI(ico('M4 5h16v14H4zM4 12h16M12 5v14'), 'جدول', () => insertBlock({ id: newId(), t: 'table', rows: [['', ''], ['', '']], sum: [false, false] }));
   FI('<b>H</b>', 'عنوان', () => insertBlock({ id: newId(), t: 'text', s: 'h', v: '' }));
   FI(ico('M9 7h11M9 12h11M9 17h11M4.5 7h.01M4.5 12h.01M4.5 17h.01'), 'لیست نقطه‌ای', () => insertBlock({ id: newId(), t: 'list', kind: 'bullet', items: [{ text: '', done: false }] }));
   FI('<b>۱.</b>', 'لیست شماره‌دار', () => insertBlock({ id: newId(), t: 'list', kind: 'number', items: [{ text: '', done: false }] }));
@@ -734,7 +985,7 @@ function textPage(n, pg, f) {
 function mkSheet(n, idx) {
   const pg = n.pages[idx];
   const s = document.createElement('div'); s.className = 'sheet';
-  const f = document.createElement('div'); f.className = 'face front'; f.dataset.ink = n.ink || 0;
+  const f = document.createElement('div'); f.className = 'face front'; f.dataset.ink = n.ink || 0; f.dataset.bg = pg.bg || 'ruled';
   if (pg.kind === 'ink') f.appendChild(inkPad(n, pg, f)); else textPage(n, pg, f);
   const k = document.createElement('div'); k.className = 'face back'; s.appendChild(f); s.appendChild(k); return s;
 }
@@ -793,7 +1044,7 @@ function openEd(id, p) {
   if (isWide()) render();                 // برجسته کردن ردیف انتخاب‌شده
 }
 function closeEd() {
-  closeTitle(); ED.classList.remove('on'); document.documentElement.classList.remove('lock');
+  closeTitle(); setFocusMode(false); ED.classList.remove('on'); document.documentElement.classList.remove('lock');
   const n = byId(openId);
   if (n && n._new && isEmptyNote(n)) notes.splice(notes.indexOf(n), 1);
   openId = null; first = false; apClose(); render(); flushAll();
@@ -848,19 +1099,21 @@ async function delCurrent() {
   const n = byId(order[cur]); clearTimeout(timers[n.id]); delete timers[n.id];
   notes.splice(notes.indexOf(n), 1); openId = null;
   if (!n._new) { try { await api('/notes/' + n.id, { method: 'DELETE' }); } catch (e) { pendDel.push(n.id); persist(); say('حذف بعد از اتصال به سرور انجام می‌شود'); } }
-  ED.classList.remove('on'); first = false; render(); say('به سطل زباله رفت');
+  ED.classList.remove('on'); first = false; render(); say('به سطل زباله رفت', n._new ? null : { fn: () => restoreNote(n) });
 }
 
 /* ---------- قلم و نقاشی ----------
    هر خط: {k: رنگ(قلم: ۰ مشکی،۱ آبی،۲ قرمز | ماژیک: ۰ تا ۳), w: ضخامت, p: [x,y,فشار, ...], h: ۱ فقط برای ماژیک هایلایت}
    مختصات در صفحه‌ای با عرض ثابت ۱۰۰۰ واحد ذخیره می‌شن، پس روی هر اندازه‌ی صفحه‌ای یکسان دیده می‌شن.
    نشانه‌ی صدا: {id, x, y, rid, fid, at(میلی‌ثانیه از شروع ضبط), dur}. stamp: خط تاریخ بالای صفحه (حالت جلسه). */
-function inkPad(n, pg, f) {
+function inkPad(n, pg, f, o = {}) {   // o: گزینه‌های حالت «عکس» (photo): palette, under, fit, aspect, save, noNav, pk
+  const sv = () => o.save ? o.save() : savePage(n, pg);
   pg.strokes = pg.strokes || []; pg.marks = pg.marks || [];
   pg.strokes.forEach(s => { if (s.t && !s.o) objBounds(Object.assign(s, { o: 'text', x: s.p[0] - 400, y: s.p[1], w: 400, h: 90, r: 0, f: '', s: '', a: 1, tc: '', fs: s.w, bd: 0, al: 'right' })); });
   const tb = document.createElement('div'); tb.className = 'tbar bt ink';
   const wrap = document.createElement('div'); wrap.className = 'skw';
   const stg = document.createElement('div'); stg.className = 'skst'; wrap.appendChild(stg);
+  if (o.under) stg.appendChild(o.under);
   const cv = document.createElement('canvas'); cv.className = 'skc'; stg.appendChild(cv);
   const lv = document.createElement('canvas'); lv.className = 'skl'; stg.appendChild(lv);   // لایه‌ی زنده: ماژیک و خط صاف‌شونده
   const mkl = document.createElement('div'); mkl.className = 'mks'; stg.appendChild(mkl);
@@ -868,7 +1121,8 @@ function inkPad(n, pg, f) {
   let O = null;
   const WS = [4, 9, 16], WD = [5, 9, 14], WH = [22, 34, 50], HLA = 0.42;
   let tool = 'pen', wi = 0, hc = (+localStorage.getItem('hlc') || 0) % 4, sc = 1, H = 1400, hist = [], cur = null, penSeen = false, lastEnd = 0, lastY = null;
-  const col = k => getComputedStyle(document.documentElement).getPropertyValue(['--pen-k', '--pen-b', '--pen-r'][k] || '--pen-k').trim();
+  const col = k => o.palette ? o.palette[(k || 0) % o.palette.length] : getComputedStyle(document.documentElement).getPropertyValue(['--pen-k', '--pen-b', '--pen-r'][k] || '--pen-k').trim();
+  let pk = o.palette ? (+localStorage.getItem('annk') || 0) % o.palette.length : (n.ink || 0);
   const colH = k => getComputedStyle(document.documentElement).getPropertyValue('--hl-' + (((k || 0) % 4) + 1)).trim() || '#ffd23f';
   const fw = (s, pr) => s.w * (0.4 + pr / 100 * 1.2) * sc;
   const dot = (g, s, c) => { g.fillStyle = c; g.beginPath(); g.arc(s.p[0] * sc, s.p[1] * sc, fw(s, s.p[2]) / 2, 0, 6.2832); g.fill(); };
@@ -915,25 +1169,26 @@ function inkPad(n, pg, f) {
       const b = document.createElement('button'); b.type = 'button'; b.className = 'mk';
       b.style.left = Math.round(m.x * sc) + 'px'; b.style.top = Math.round(m.y * sc) + 'px';
       b.innerHTML = PLAYF + '<i>' + clock(m.at) + '</i>'; b.setAttribute('aria-label', 'پخش صدا از ' + clock(m.at));
-      b.onclick = () => playMark(n, m, () => { pg.marks.splice(pg.marks.indexOf(m), 1); drawMarks(); savePage(n, pg); });
+      b.onclick = () => playMark(n, m, () => { pg.marks.splice(pg.marks.indexOf(m), 1); drawMarks(); sv(); });
       mkl.appendChild(b);
     });
   }
   function addMark(y, at, rid) {
     if (pg.marks.length >= 200) return;
     pg.marks.push({ id: newId(), x: 34, y: Math.max(24, Math.round(y)), rid, fid: '', at, dur: 0 });
-    savePage(n, pg); drawMarks();
+    sv(); drawMarks();
   }
   pg._mark = (rid, at) => addMark(lastY != null ? lastY : (wrap.scrollTop - stg.offsetTop) / sc + 60, at, rid);
 
   let lw = 0, ld = 0, relay = false;
   function layout(force) {
-    const w = wrap.clientWidth; if (!w) return;
+    const w = o.fit ? o.fit(wrap) : wrap.clientWidth; if (!w) return;
     if (cur) { relay = true; return; }                     // وسط کشیدن خط، بوم پاک نشود
     const dpr = window.devicePixelRatio || 1;
     if (force !== true && w === lw && dpr === ld && cv.height) return;
     lw = w; ld = dpr; sc = w / 1000;
-    H = Math.ceil(Math.max(1400, maxY() + 500, wrap.clientHeight / sc));
+    H = o.aspect ? Math.round(1000 * o.aspect()) : Math.ceil(Math.max(1400, maxY() + 500, wrap.clientHeight / sc));
+    if (o.fit) stg.style.width = w + 'px';
     cv.style.width = lv.style.width = w + 'px'; cv.style.height = lv.style.height = Math.round(H * sc) + 'px';
     cv.width = lv.width = Math.round(w * dpr); cv.height = lv.height = Math.round(H * sc * dpr);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0); lx.setTransform(dpr, 0, 0, dpr, 0, 0); redraw(); drawMarks();
@@ -999,19 +1254,106 @@ function inkPad(n, pg, f) {
   }
   function linePreview() { clearLive(); full(lineOf(cur), lx); }
 
+
+  /* ---------- کمند (۲.۳): دور دست‌خط و شکل‌ها خط بکش؛ همه با هم جابه‌جا، تغییر اندازه، کپی، رنگ و حذف می‌شوند ---------- */
+  let L = null;
+  const lassoClone = x => JSON.parse(JSON.stringify(x));
+  const inPoly = (pt2, poly) => { let c = false; for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) { const a = poly[i], b = poly[j]; if ((a[1] > pt2[1]) !== (b[1] > pt2[1]) && pt2[0] < (b[0] - a[0]) * (pt2[1] - a[1]) / (b[1] - a[1]) + a[0]) c = !c; } return c; };
+  function inLasso(s, poly) {
+    if (s.o) return inPoly([s.x + s.w / 2, s.y + s.h / 2], poly);
+    let n = 0, t = 0; for (let i = 0; i < s.p.length; i += 3) { t++; if (inPoly([s.p[i], s.p[i + 1]], poly)) n++; } return t && n / t >= .5;
+  }
+  function boundsOf(set) {
+    let a = 1e9, b = 1e9, c = -1e9, d = -1e9;
+    set.forEach(s => { for (let i = 0; i < s.p.length; i += 3) { a = Math.min(a, s.p[i]); c = Math.max(c, s.p[i]); b = Math.min(b, s.p[i + 1]); d = Math.max(d, s.p[i + 1]); } });
+    return { x: a - 6, y: b - 6, w: Math.max(c - a, 20) + 12, h: Math.max(d - b, 20) + 12 };
+  }
+  function lassoClear() { if (L) { L.box.remove(); L.fb.remove(); L = null; } }
+  function lassoPlace() {
+    if (!L) return; const bd = L.bd = boundsOf(L.set);
+    L.box.style.cssText = 'left:' + bd.x * sc + 'px;top:' + bd.y * sc + 'px;width:' + bd.w * sc + 'px;height:' + bd.h * sc + 'px';
+    const below = (bd.y + bd.h) * sc + 18, room = wrap.scrollTop + wrap.clientHeight - below > 70;
+    L.fb.style.top = (room ? below : Math.max(4, bd.y * sc - 56)) + 'px';
+    L.fb.style.left = Math.max(6, Math.min(stg.clientWidth - L.fb.offsetWidth - 6, (bd.x + bd.w / 2) * sc - L.fb.offsetWidth / 2)) + 'px';
+  }
+  function lassoApply(orig, k, dx, dy, ax, ay) {
+    L.set.forEach((s, i) => {
+      const o0 = orig[i], X = x => ax + (x - ax) * k + dx, Y = y => ay + (y - ay) * k + dy;
+      if (o0.o) { s.x = X(o0.x); s.y = Y(o0.y); s.w = o0.w * k; s.h = o0.h * k; s.fs = o0.fs * k; s.lw = (o0.lw || 5) * k; objBounds(s); }
+      else s.p = o0.p.map((v, j) => j % 3 === 0 ? X(v) : j % 3 === 1 ? Y(v) : v);
+    });
+  }
+  function lassoDrag(e, corner) {
+    e.preventDefault(); e.stopPropagation(); const el = e.currentTarget; el.setPointerCapture(e.pointerId);
+    const orig = lassoClone(L.set), b0 = lassoClone(L.bd), a = pt(e); let moved = false;
+    const ax = corner ? (corner[0] > 0 ? b0.x : b0.x + b0.w) : 0, ay = corner ? (corner[1] > 0 ? b0.y : b0.y + b0.h) : 0, cx = corner ? (corner[0] > 0 ? b0.x + b0.w : b0.x) - ax : 0, cy = corner ? (corner[1] > 0 ? b0.y + b0.h : b0.y) - ay : 0;
+    el.onpointermove = ev => {
+      const q = pt(ev); if (!moved && Math.hypot(q[0] - a[0], q[1] - a[1]) < 8) return; moved = true;
+      if (!corner) lassoApply(orig, 1, q[0] - a[0], q[1] - a[1], 0, 0);
+      else lassoApply(orig, Math.max(.15, Math.min(8, ((q[0] - ax) * cx + (q[1] - ay) * cy) / (cx * cx + cy * cy))), 0, 0, ax, ay);
+      redraw(); lassoPlace();
+    };
+    el.onpointerup = el.onpointercancel = () => {
+      el.onpointermove = el.onpointerup = el.onpointercancel = null;
+      if (moved) { hist.push({ t: 'm', items: L.set.map((s, i) => ({ s, b: orig[i] })) }); sv(); upd(); }
+    };
+  }
+  function lassoSelect(set) {
+    lassoClear(); if (!set.length) return;
+    const box = document.createElement('div'), fb = document.createElement('div'); box.className = 'sel lasso'; fb.className = 'ofb';
+    [[-1, -1], [1, -1], [-1, 1], [1, 1]].forEach(h => { const d = document.createElement('i'); d.style.cssText = 'left:' + (h[0] + 1) * 50 + '%;top:' + (h[1] + 1) * 50 + '%'; d.onpointerdown = e => lassoDrag(e, h); box.appendChild(d); });
+    box.onpointerdown = e => lassoDrag(e, null);
+    const act = (label, svg, fn) => { const bt = document.createElement('button'); bt.type = 'button'; bt.setAttribute('aria-label', label); bt.innerHTML = svg; bt.onclick = () => fn(bt); fb.appendChild(bt); return bt; };
+    const pal = o.palette || [col(0), col(1), col(2)];
+    act('رنگ', '<i class="sw" style="background:conic-gradient(' + pal.slice(0, 4).map((c, i, A) => c + ' ' + i * 100 / A.length + '% ' + (i + 1) * 100 / A.length + '%').join(',') + ')"></i>', () => {
+      let fp = fb.querySelector('.ofp'); if (fp) { fp.remove(); return; }
+      fp = document.createElement('div'); fp.className = 'ofp';
+      pal.forEach((c, i) => { const b2 = document.createElement('button'); b2.type = 'button'; b2.className = 'co'; b2.style.background = c; b2.setAttribute('aria-label', 'رنگ ' + fa(i + 1));
+        b2.onclick = () => {
+          const items = L.set.map(x => ({ s: x, b: lassoClone(x) }));
+          L.set.forEach(x => { if (x.o) { if (x.o === 'text') x.tc = c; else if (x.f) x.f = c; else x.s = c; } else if (x.h) x.k = i % 4; else x.k = i % (o.palette ? o.palette.length : 3); });
+          hist.push({ t: 'm', items }); redraw(); sv(); upd();
+        }; fp.appendChild(b2); });
+      fb.appendChild(fp);
+    });
+    act('کپی', ico('M8 8h11v11H8zM5 15V5h10M13.5 11v5M11 13.5h5'), () => {
+      const cp = L.set.map(x => { const c = lassoClone(x); if (c.o) { c.x += 30; c.y += 30; objBounds(c); } else c.p = c.p.map((v, j) => j % 3 === 0 ? v + 30 : j % 3 === 1 ? v + 30 : v); return c; });
+      cp.forEach(c => pg.strokes.push(c)); hist.push({ t: 'ag', items: cp }); redraw(); sv(); upd(); lassoSelect(cp);
+    });
+    act('حذف', ico('M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12'), () => {
+      const idx = L.set.map(x => pg.strokes.indexOf(x)).filter(i => i > -1).sort((x, y) => x - y), er = [];
+      for (let h = idx.length - 1; h >= 0; h--) { er.push({ i: idx[h], s: pg.strokes[idx[h]] }); pg.strokes.splice(idx[h], 1); }
+      const an = anim(L.box, [{ opacity: 1, transform: 'scale(1)' }, { opacity: 0, transform: 'scale(.7)' }], { duration: 220 });
+      hist.push({ t: 'e', items: er }); lassoClear(); redraw(); sv(); upd();
+    }).className = 'del';
+    stg.append(box, fb); L = { set, box, fb, bd: null }; lassoPlace();
+  }
+  function lassoEnd(c) {
+    clearLive();
+    const poly = c.pts; if (poly.length < 3) return;
+    lassoSelect(pg.strokes.filter(s => inLasso(s, poly)));
+    if (!L) say('چیزی داخل کمند نبود');
+  }
+  function lassoDraw(c) {
+    clearLive(); lx.save(); lx.setLineDash([7, 6]); lx.lineWidth = 2; lx.strokeStyle = '#2c4a8c'; lx.fillStyle = 'rgba(44,74,140,.08)'; lx.beginPath();
+    c.pts.forEach((q, i) => lx[i ? 'lineTo' : 'moveTo'](q[0] * sc, q[1] * sc)); lx.stroke(); lx.closePath(); lx.fill(); lx.restore();
+  }
+
   cv.addEventListener('contextmenu', e => e.preventDefault());
   cv.onpointerdown = e => {
     if (e.pointerType === 'pen') penSeen = true; else if (e.pointerType === 'touch' && penSeen) return;   // کف دست نادیده گرفته می‌شود
     if (tool === 'hand' || (e.pointerType === 'mouse' && e.button !== 0)) return;
     if (cur) return;
     if (O.sel) { e.preventDefault(); O.deselect(); return; }   // لمس بیرون: فقط لغو انتخاب
+    if (L) { e.preventDefault(); lassoClear(); return; }
+    if (tool === 'lasso') { e.preventDefault(); try { cv.setPointerCapture(e.pointerId); } catch (x) {} cur = { id: e.pointerId, lasso: true, pts: [pt(e)] }; return; }
     e.preventDefault(); try { cv.setPointerCapture(e.pointerId); } catch (x) {} const q = pt(e);
     // دکمه‌ی کناری استایلوس (یا سر پاک‌کن‌دار آن): تا وقتی نگه داشته شده پاک‌کن است
     const side = e.pointerType === 'pen' && ((e.buttons & 32) || (e.buttons & 2) || e.button === 5 || e.button === 2);
     if (tool === 'eraser' || side) { cur = { id: e.pointerId, er: [] }; erase(q); return; }
-    if (REC.on && REC.n === n && !REC.paused && Date.now() - lastEnd > 25000) addMark(q[1], recNow(), REC.rid);   // شروع نوشتن بعد از مکثی طولانی
+    if (!o.palette && REC.on && REC.n === n && !REC.paused && Date.now() - lastEnd > 25000) addMark(q[1], recNow(), REC.rid);   // شروع نوشتن بعد از مکثی طولانی
     lastY = q[1];
-    const h = tool === 'hl', s = h ? { k: hc, w: WH[wi], h: 1, p: [q[0], q[1], 50] } : { k: n.ink || 0, w: WS[wi], p: q.slice() };
+    const h = tool === 'hl', s = h ? { k: hc, w: WH[wi], h: 1, p: [q[0], q[1], 50] } : { k: pk, w: WS[wi], p: q.slice() };
     cur = { id: e.pointerId, s, cx: q[0], cy: q[1], anchor: q, line: false, end: null, ht: 0 };
     armHold();
     if (h) { clearLive(); full(s, lx); }
@@ -1022,14 +1364,17 @@ function inkPad(n, pg, f) {
     const evs = e.getCoalescedEvents ? e.getCoalescedEvents() : [];
     (evs.length ? evs : [e]).forEach(ev => {
       const q = pt(ev);
+      if (cur.lasso) { cur.pts.push(q); return; }
       if (cur.er) { erase(q); return; }
       if (Math.abs(q[0] - cur.anchor[0]) + Math.abs(q[1] - cur.anchor[1]) > 10) { cur.anchor = q; if (!cur.line) armHold(); }   // تکان واقعی: زمان نگه داشتن از نو
       if (cur.line) cur.end = q; else addPt(q);
     });
+    if (cur.lasso) { lassoDraw(cur); return; }
     if (cur.line) linePreview(); else if (cur.s && cur.s.h) { clearLive(); full(cur.s, lx); }
   };
   const end = e => {
     if (!cur || (e && e.pointerId != null && e.pointerId !== cur.id)) return;
+    if (cur.lasso) { const c0 = cur; cur = null; lassoEnd(c0); return; }
     clearTimeout(cur.ht);
     if (cur.s) {
       let s = cur.s;
@@ -1047,8 +1392,8 @@ function inkPad(n, pg, f) {
       }
       lastEnd = Date.now();
     } else if (cur.er.length) hist.push({ t: 'e', items: cur.er });
-    cur = null; savePage(n, pg); upd();
-    if (relay || maxY() + 300 > H) { relay = false; layout(true); }
+    cur = null; sv(); upd();
+    if (relay || (!o.fit && maxY() + 300 > H)) { relay = false; layout(true); }
   };
   cv.onpointerup = end; cv.onpointercancel = end; cv.onlostpointercapture = end;
 
@@ -1056,7 +1401,7 @@ function inkPad(n, pg, f) {
   const ico = p => '<svg class="ic" viewBox="0 0 24 24"><path d="' + p + '"/></svg>';
   const B = (svg, label, fn) => { const b = document.createElement('button'); b.type = 'button'; b.className = 'tb'; b.setAttribute('aria-label', label); b.innerHTML = svg; b.onclick = fn; tb.appendChild(b); return b; };
   const tools = {};
-  [['pen', 'قلم', 'M4 20l1-4L16 5l3 3L8 19z'], ['hl', 'ماژیک هایلایت', 'M4 21h7M14 4l6 6-8 8H8v-4zM11 7l6 6'], ['eraser', 'پاک‌کن', 'M4 15l8-8 6 6-5 5H8zM12 20h8']]
+  [['pen', 'قلم', 'M4 20l1-4L16 5l3 3L8 19z'], ['hl', 'ماژیک هایلایت', 'M4 21h7M14 4l6 6-8 8H8v-4zM11 7l6 6'], ['eraser', 'پاک‌کن', 'M4 15l8-8 6 6-5 5H8zM12 20h8'], ['lasso', 'کمند: انتخاب گروهی', 'M12 4c5 0 8 1.8 8 4.5S17 13 12 13s-8-1.8-8-4.5S7 4 12 4zM9 13c-1.5 3 0 6 3 7']]
     .forEach(t => {
       tools[t[0]] = B(ico(t[2]), t[1], () => {
         if (t[0] === 'hl') {
@@ -1069,12 +1414,12 @@ function inkPad(n, pg, f) {
   const cd = document.createElement('i'); cd.className = 'cdot'; tools.hl.appendChild(cd);
   const hlDot = () => tools.hl.style.setProperty('--hlc', colH(hc));
   function setTool(t) { tool = t; Object.keys(tools).forEach(k => tools[k].classList.toggle('on', k === t)); cv.style.touchAction = wrap.style.touchAction = t === 'hand' ? 'pan-y' : 'none'; }
-  O = objLayer({ unit: 1, host: stg, list: () => pg.strokes, sc: () => sc, pt: e => pt(e), redraw: () => redraw(), log: e => hist.push(e), save: () => { redraw(); savePage(n, pg); upd(); },
-    room: below => wrap.scrollTop + wrap.clientHeight - below > 70, cy: () => (wrap.scrollTop + wrap.clientHeight * .35) / sc });
+  O = objLayer({ unit: 1, host: stg, list: () => pg.strokes, sc: () => sc, pt: e => pt(e), redraw: () => redraw(), log: e => hist.push(e), unlog: e => { const k = hist.lastIndexOf(e); if (k > -1) hist.splice(k, 1); upd(); }, save: () => { redraw(); sv(); upd(); },
+    room: below => wrap.scrollTop + wrap.clientHeight - below > 70, cy: () => o.aspect ? 1000 * o.aspect() * .4 : (wrap.scrollTop + wrap.clientHeight * .35) / sc });
   const pop = shapeGrid(O.insert);
   tools.shape = B(ico('M4 4h9v9H4zM15 11a5 5 0 1 0 .1 0z'), 'شکل‌ها', () => { O.deselect(); pop.hidden = !pop.hidden; });
   tools.text = B('<b>Aa</b>', 'افزودن متن', () => { pop.hidden = true; O.insert('text'); });
-  ['pen', 'hl', 'eraser'].forEach(k => tools[k].addEventListener('click', () => { pop.hidden = true; O.deselect(); }));
+  ['pen', 'hl', 'eraser', 'lasso'].forEach(k => tools[k].addEventListener('click', () => { pop.hidden = true; O.deselect(); if (k !== 'lasso') lassoClear(); }));
   const sp = document.createElement('i'); sp.className = 'sp'; tb.appendChild(sp);
   const wb = B('', 'ضخامت قلم', () => { wi = (wi + 1) % 3; wdot(); });
   const wdot = () => { wb.innerHTML = '<i class="wd" style="width:' + WD[wi] + 'px;height:' + WD[wi] + 'px"></i>'; };
@@ -1082,25 +1427,35 @@ function inkPad(n, pg, f) {
     const o = hist.pop(); if (!o) return;
     if (o.t === 'x') { O.deselect(); if (o.s) Object.assign(o.s, o.o); else pg.strokes.splice(o.i, 0, o.o); }
     else if (o.t === 'a') { const i = pg.strokes.lastIndexOf(o.s); if (i > -1) pg.strokes.splice(i, 1); }
+    else if (o.t === 'ag') { lassoClear(); o.items.forEach(x => { const i = pg.strokes.lastIndexOf(x); if (i > -1) pg.strokes.splice(i, 1); }); }
+    else if (o.t === 'm') { lassoClear(); o.items.forEach(it => Object.assign(it.s, lassoClone(it.b))); }
     else if (o.t === 'e') { for (let k = o.items.length - 1; k >= 0; k--) pg.strokes.splice(o.items[k].i, 0, o.items[k].s); }
     else { o.items.forEach(it => pg.strokes.splice(it.i, 0, it.s)); }
-    redraw(); savePage(n, pg); upd();
+    redraw(); sv(); upd();
   });
-  let carm; const cb = B(ico('M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12'), 'پاک کردن همه', () => {
+  let carm; const cb = B(ico('M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12'), 'پاک کردن همه', async () => {
     if (!pg.strokes.length) return;
     if (!cb.classList.contains('arm')) { cb.classList.add('arm'); cb.style.color = '#b8453f'; say('برای پاک کردن همه دوباره بزن'); carm = setTimeout(() => { cb.classList.remove('arm'); cb.style.color = ''; }, 3000); return; }
     clearTimeout(carm); cb.classList.remove('arm'); cb.style.color = '';
-    hist.push({ t: 'c', items: pg.strokes.map((s, i) => ({ i, s })) }); pg.strokes.length = 0; redraw(); savePage(n, pg); upd();
+    if (!o.palette) await snapNow(n, pg);   // قبل از «پاک کردن همه» همیشه یک نسخه در تاریخچه
+    hist.push({ t: 'c', items: pg.strokes.map((s, i) => ({ i, s })) }); pg.strokes.length = 0; redraw(); sv(); upd();
   });
   function upd() { ub.disabled = !hist.length; }
   wdot(); hlDot(); upd(); setTool('pen');
-  const nav = document.createElement('div'); nav.className = 'pgn'; const [pv, nx] = pageNav(); nx.classList.remove('pri'); nav.append(pv, document.createElement('span'), nx);
-  tb.append(nav, pop); f.appendChild(tb);
+  if (o.palette) {   // حالت عکس: چرخاندن رنگ قلم (قلم و ماژیک هر کدام رنگ خودشان)
+    const cb2 = B('', 'رنگ قلم', () => { pk = (pk + 1) % o.palette.length; localStorage.setItem('annk', pk); pdot(); });
+    const pdot = () => { cb2.innerHTML = '<i class="wd" style="width:18px;height:18px;background:' + o.palette[pk] + ';box-shadow:0 0 0 2px var(--paper),0 0 0 3px var(--ink2)"></i>'; };
+    pdot(); tb.insertBefore(cb2, wb);
+  }
+  if (o.noNav) tb.append(pop);
+  else { const nav = document.createElement('div'); nav.className = 'pgn'; const [pv, nx] = pageNav(); nx.classList.remove('pri'); nav.append(pv, document.createElement('span'), nx); tb.append(nav, pop); }
+  f.appendChild(tb);
   // دو انگشت: جابه‌جایی صفحه
   let two = null;
   cv.addEventListener('touchstart', e => { if (e.touches.length === 2) { two = e.touches[0].clientY; if (cur) { clearTimeout(cur.ht); cur = null; clearLive(); redraw(); } } });
   cv.addEventListener('touchmove', e => { if (two !== null && e.touches.length === 2) { wrap.scrollTop -= e.touches[0].clientY - two; two = e.touches[0].clientY; } });
   cv.addEventListener('touchend', () => { two = null; });
+  wrap._layout = () => layout(true); wrap._tools = { setTool }; wrap._undo = () => ub.click();
   return wrap;
 }
 
@@ -1376,15 +1731,135 @@ async function openQR(ins) {
 }
 $('#qrc').onclick = closeQR;
 
+/* ---------- نوشتن روی عکس (۲.۰) ---------- */
+const RM = window.matchMedia('(prefers-reduced-motion: reduce)');   // «کاهش حرکت» گوشی: همه‌ی انیمیشن‌های تازه خاموش
+const anim = (el, kf, opt) => (!RM.matches && el && el.animate) ? el.animate(kf, opt) : null;
+const PHOTO_PEN = ['#d6403a', '#2f6bd8', '#15803d', '#f2b705', '#ffffff', '#171c1d'], HLC = ['#ffd23f', '#5fd38d', '#ff7eb6', '#6ec1ff'];
+function paintInk(g, S, sc, pal) {   // رسم فقط‌خواندنی یک لایه‌ی علامت‌گذاری (مختصات ۱۰۰۰ واحد عرض) روی بوم g
+  const pw = (s, pr) => s.w * (0.4 + pr / 100 * 1.2) * sc, ink = pal[0];
+  const hl = s => {
+    const p = s.p, m = p.length / 3; g.save(); g.globalAlpha = .42; g.strokeStyle = g.fillStyle = HLC[(s.k || 0) % 4]; g.lineCap = g.lineJoin = 'round'; g.lineWidth = s.w * sc;
+    if (m === 1) { g.beginPath(); g.arc(p[0] * sc, p[1] * sc, s.w * sc / 2, 0, 6.2832); g.fill(); }
+    else { g.beginPath(); g.moveTo(p[0] * sc, p[1] * sc); for (let i = 1; i < m - 1; i++) g.quadraticCurveTo(p[3 * i] * sc, p[3 * i + 1] * sc, (p[3 * i] + p[3 * i + 3]) / 2 * sc, (p[3 * i + 1] + p[3 * i + 4]) / 2 * sc); g.lineTo(p[3 * m - 3] * sc, p[3 * m - 2] * sc); g.stroke(); }
+    g.restore();
+  };
+  const pen = s => {
+    const p = s.p, m = p.length / 3; g.strokeStyle = g.fillStyle = pal[(s.k || 0) % pal.length]; g.lineCap = g.lineJoin = 'round';
+    if (m === 1) { g.beginPath(); g.arc(p[0] * sc, p[1] * sc, pw(s, p[2]) / 2, 0, 6.2832); g.fill(); return; }
+    let cx = p[0], cy = p[1];
+    for (let i = 1; i < m - 1; i++) { const mx = (p[3 * i] + p[3 * i + 3]) / 2, my = (p[3 * i + 1] + p[3 * i + 4]) / 2; g.lineWidth = pw(s, p[3 * i + 2]); g.beginPath(); g.moveTo(cx * sc, cy * sc); g.quadraticCurveTo(p[3 * i] * sc, p[3 * i + 1] * sc, mx * sc, my * sc); g.stroke(); cx = mx; cy = my; }
+    g.lineWidth = pw(s, p[3 * m - 1]); g.beginPath(); g.moveTo(cx * sc, cy * sc); g.lineTo(p[3 * m - 3] * sc, p[3 * m - 2] * sc); g.stroke();
+  };
+  S.forEach(s => { if (!s.o && s.h) hl(s); }); S.forEach(s => { if (s.o) drawObj(g, s, sc, ink); else if (!s.h) pen(s); });   // توجه: در شکل‌ها h یعنی ارتفاع، نه ماژیک
+}
+/* ---------- نوشتن روی PDF (۲.۴): PDF.js داخل خود پروژه (web/vendor/pdfjs) است؛ علامت‌ها لایه‌ی جدا هستند و فایل اصلی دست نمی‌خورد ---------- */
+let pdfLib = null, pdfDoc = null, pdfTok = 0;
+const needPdfLib = async () => { if (!window.NotesPDF) await loadScript('/pdf.js?v=' + encodeURIComponent(localStorage.getItem('pnver') || '1')); };
+async function pdfOpen(fl) {
+  if (!pdfLib) { pdfLib = await import('/vendor/pdfjs/pdf.min.mjs'); pdfLib.GlobalWorkerOptions.workerSrc = '/vendor/pdfjs/pdf.worker.min.mjs'; }
+  if (!pdfDoc || pdfDoc.fid !== fl.id) pdfDoc = { fid: fl.id, doc: await pdfLib.getDocument({ url: '/api/files/' + fl.id, withCredentials: true, standardFontDataUrl: '/vendor/pdfjs/standard_fonts/' }).promise };
+  return pdfDoc.doc;
+}
+async function pdfPageCanvas(doc, k, width) {
+  const page = await doc.getPage(k), v0 = page.getViewport({ scale: 1 }), vp = page.getViewport({ scale: width / v0.width }), cv = document.createElement('canvas');
+  cv.width = Math.round(vp.width); cv.height = Math.round(vp.height); await page.render({ canvasContext: cv.getContext('2d'), viewport: vp }).promise;
+  return { cv, pw: v0.width, ph: v0.height };
+}
+async function mountPdf(fl, c, k) {
+  const tok = ++pdfTok; VS.innerHTML = '<div class="pdl">در حال باز کردن PDF…</div>'; VS.classList.add('ann');
+  try {
+    const doc = await pdfOpen(fl); k = Math.max(1, Math.min(doc.numPages, k));
+    const { cv: under } = await pdfPageCanvas(doc, k, Math.min(1600, Math.round(innerWidth * (window.devicePixelRatio || 1))));
+    if (tok !== pdfTok) return;
+    under.className = 'annimg'; const ann = (c.blk.pann && c.blk.pann[k]) || { strokes: [] }; ann.strokes = ann.strokes || [];
+    const face = document.createElement('div'), ratio = () => under.height / under.width; face.className = 'annf';
+    const wrap = inkPad({ ink: 0 }, { strokes: ann.strokes, marks: [] }, face, { palette: PHOTO_PEN, under, noNav: true, aspect: ratio,
+      fit: w => Math.max(80, Math.min(w.clientWidth, Math.floor(w.clientHeight / ratio()))),
+      save: () => { annAttach(c); c.blk.pann = c.blk.pann || {}; c.blk.pann[k] = ann; savePage(vn, c.pg); annBtns(fl, c); } });
+    face.insertBefore(wrap, face.firstChild);
+    const nav = document.createElement('div'); nav.className = 'pdn';
+    const mk = (t, d, lab) => { const b = document.createElement('button'); b.type = 'button'; b.textContent = t; b.setAttribute('aria-label', lab); b.disabled = k + d < 1 || k + d > doc.numPages; b.onclick = () => mountPdf(fl, c, k + d); return b; };
+    const lab = document.createElement('span'); lab.textContent = 'صفحه‌ی ' + fa(k) + ' از ' + fa(doc.numPages);
+    nav.append(mk('›', -1, 'صفحه‌ی قبل'), lab, mk('‹', 1, 'صفحه‌ی بعد')); face.insertBefore(nav, face.firstChild);
+    VS.innerHTML = ''; VS.appendChild(face); wrap._layout();
+  } catch (e) { if (tok === pdfTok) VS.innerHTML = '<div class="pdl">PDF باز نشد</div>'; }
+}
+async function annRenderPdf(fl, pann) {   // PDF تازه: هر صفحه‌ی اصلی + علامت‌هایش (فایل اصلی دست‌نخورده می‌ماند)
+  await needPdfLib(); const doc = await pdfOpen(fl), jp = [];
+  for (let k = 1; k <= doc.numPages; k++) {
+    const { cv, pw, ph } = await pdfPageCanvas(doc, k, 1240), a = pann[k];
+    if (a && a.strokes && a.strokes.length) paintInk(cv.getContext('2d'), a.strokes, cv.width / 1000, PHOTO_PEN);
+    const blob = await new Promise(r => cv.toBlob(r, 'image/jpeg', .88)); jp.push({ w: cv.width, h: cv.height, pw, ph, bytes: new Uint8Array(await blob.arrayBuffer()) });
+  }
+  return new File([window.NotesPDF.fromJpegs(jp)], (fl.name.replace(/\.pdf$/i, '') || 'سند') + ' - علامت‌گذاری.pdf', { type: 'application/pdf' });
+}
 /* نمایشگر پیوست */
 const VW = $('#vw'), VS = $('#vs'); let vn = null, vi = 0;
-function openView(n, i) { vn = n; vi = i; showView(); VW.classList.add('on'); }
-function closeView() { VW.classList.remove('on'); VS.innerHTML = ''; }
+let vfrom = null, vmode = 'ann';
+function openView(n, i, from) { vn = n; vi = i; vfrom = from || null; vmode = 'ann'; showView(); VW.classList.add('on'); }
+function closeView() { VW.classList.remove('on'); VS.innerHTML = ''; VS.classList.remove('ann'); $$('.ib').forEach(e => e._ann && e._ann()); }
+const isPhoto = fl => fl.mime.indexOf('image/') === 0 && fl.mime !== 'image/svg+xml';
+function annCtx(n, fid, fl) {   // بلوک همین فایل در صفحه‌های متنی؛ علامت‌ها در همان بلوک ذخیره می‌شوند (عکس: ann، PDF: pann[شماره‌ی صفحه])
+  for (const pg of n.pages) if (pg.kind === 'text') for (const blk of pg.blocks) if (blk.t === 'img' && blk.fid === fid) return { pg, blk };
+  const pg = n.pages.find(p => p.kind === 'text');   // فایلی که بلوک ندارد: با اولین علامت، یک بلوک آخر صفحه‌ی اول ساخته می‌شود
+  return pg && fl ? { pg, blk: mkImg(fl), lazy: true } : null;
+}
+function annAttach(c) { if (c.lazy) { const bl = c.pg.blocks; bl.splice(Math.max(0, bl.length - 1), 0, c.blk); c.lazy = false; } }
+const isPdf = fl => fl.mime === 'application/pdf';
+function annBtns(fl, c) {
+  const has = !!(c && ((c.blk.ann && c.blk.ann.strokes && c.blk.ann.strokes.length) || (c.blk.pann && Object.values(c.blk.pann).some(a => a.strokes && a.strokes.length)))), can = !!(navigator.canShare && navigator.canShare({ files: [new File([''], 'a.jpg', { type: 'image/jpeg' })] }));
+  $('#vz').hidden = !c || isPdf(fl); $('#vsv').hidden = !has; $('#vsh').hidden = !has || !can;
+}
+function mountAnn(fl, c) {
+  VS.innerHTML = ''; VS.classList.add('ann'); VS.classList.remove('z');
+  const img = new Image(); img.className = 'annimg'; img.alt = ''; img.draggable = false; img.src = '/api/files/' + fl.id;
+  const ann = c.blk.ann || { strokes: [] }; ann.strokes = ann.strokes || [];
+  const face = document.createElement('div'); face.className = 'annf';
+  const ratio = () => (img.naturalHeight / img.naturalWidth) || .75;
+  const wrap = inkPad({ ink: 0 }, { strokes: ann.strokes, marks: [] }, face, { palette: PHOTO_PEN, under: img, noNav: true, aspect: ratio,
+    fit: w => Math.max(80, Math.min(w.clientWidth, Math.floor(w.clientHeight / ratio()))),
+    save: () => { annAttach(c); c.blk.ann = ann; savePage(vn, c.pg); annBtns(fl, c); } });
+  face.insertBefore(wrap, face.firstChild); VS.appendChild(face);
+  const go = () => {
+    wrap._layout();
+    const from = vfrom, st = wrap.querySelector('.skst'); vfrom = null;
+    if (from && from.isConnected && st) {   // کارت عکس بزرگ می‌شود و تمام‌صفحه می‌شود (FLIP، فقط transform و opacity)
+      const a = from.getBoundingClientRect(), b = st.getBoundingClientRect();
+      if (b.width) anim(st, [{ transform: 'translate(' + (a.left + a.width / 2 - b.left - b.width / 2) + 'px,' + (a.top + a.height / 2 - b.top - b.height / 2) + 'px) scale(' + a.width / b.width + ')', opacity: .5 }, { transform: 'none', opacity: 1 }], { duration: 320, easing: 'cubic-bezier(.2,.9,.3,1)' });
+    }
+  };
+  if (img.complete && img.naturalWidth) go(); else { img.onload = go; img.onerror = () => say('عکس بارگیری نشد'); }
+  annBtns(fl, c);
+}
+async function annRender(fl, ann) {   // عکس اصلی + علامت‌ها در یک فایل تازه (اصل عکس روی سرور دست‌نخورده می‌ماند)
+  const r = await fetch('/api/files/' + fl.id, { credentials: 'same-origin' }); if (!r.ok) throw new Error('عکس بارگیری نشد');
+  const bm = await createImageBitmap(await r.blob(), { imageOrientation: 'from-image' });
+  const k = Math.min(1, 2560 / Math.max(bm.width, bm.height)), c = document.createElement('canvas');
+  c.width = Math.round(bm.width * k); c.height = Math.round(bm.height * k);
+  const g = c.getContext('2d'); g.drawImage(bm, 0, 0, c.width, c.height); bm.close && bm.close();
+  paintInk(g, ann.strokes, c.width / 1000, PHOTO_PEN);
+  const png = fl.mime === 'image/png', type = png ? 'image/png' : 'image/jpeg';
+  const blob = await new Promise(res => c.toBlob(res, type, .92));
+  return new File([blob], (fl.name.replace(/\.\w+$/, '') || 'عکس') + ' - علامت‌گذاری.' + (png ? 'png' : 'jpg'), { type });
+}
+const exportAnn = (fl, c) => isPdf(fl) ? annRenderPdf(fl, c.blk.pann || {}) : annRender(fl, c.blk.ann);
+$('#vsv').onclick = async () => {
+  const fl = vn.files[vi], c = annCtx(vn, fl.id, fl); if (!c) return;
+  try { const f = await exportAnn(fl, c), a = document.createElement('a'); a.href = URL.createObjectURL(f); a.download = f.name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 60000); say('عکس علامت‌گذاری‌شده ذخیره شد'); }
+  catch (e) { say(e.message || 'ذخیره نشد'); }
+};
+$('#vsh').onclick = async () => {
+  const fl = vn.files[vi], c = annCtx(vn, fl.id, fl); if (!c) return;
+  try { const f = await exportAnn(fl, c); await navigator.share({ files: [f], title: f.name }); } catch (e) { if (e.name !== 'AbortError') say('اشتراک‌گذاری نشد'); }
+};
+$('#vz').onclick = () => { vmode = vmode === 'ann' ? 'view' : 'ann'; showView(); };
 function showView() {
   const fl = vn.files[vi]; $('#vt').textContent = fa(vi + 1) + ' از ' + fa(vn.files.length);
   const d = $('#vd'); d.href = '/api/files/' + fl.id; d.setAttribute('download', fl.name);
   $('#vp').hidden = vi === 0; $('#vnx').hidden = vi === vn.files.length - 1;
-  VS.classList.remove('z');
+  VS.classList.remove('z', 'ann'); annBtns(fl, null);
+  if (isPhoto(fl)) { const c = annCtx(vn, fl.id, fl); if (c && vmode === 'ann') { mountAnn(fl, c); return; } annBtns(fl, c); }
+  else if (isPdf(fl)) { const c = annCtx(vn, fl.id, fl); if (c) { annBtns(fl, c); mountPdf(fl, c, 1); return; } }
   if (fl.mime.indexOf('image/') === 0 && fl.mime !== 'image/svg+xml') VS.innerHTML = '<img alt="" src="/api/files/' + fl.id + '">';
   else if (fl.mime.indexOf('audio/') === 0) VS.innerHTML = '<div class="vcard"><span>' + esc(fl.name) + '</span><audio controls preload="metadata" src="/api/files/' + fl.id + '" style="width:min(320px,80vw)"></audio><small>' + fmtSize(fl.size) + '</small></div>';
   else VS.innerHTML = '<div class="vcard"><b>' + esc(ext(fl)) + '</b><span>' + esc(fl.name) + '</span><small>' + fmtSize(fl.size) + '</small>' +
@@ -1473,7 +1948,13 @@ const TH = ['auto', 'light', 'dark'], THN = { auto: 'خودکار', light: 'رو
 let theme = localStorage.getItem('th') || 'auto';
 function applyTheme() { if (theme === 'auto') document.documentElement.removeAttribute('data-theme'); else document.documentElement.setAttribute('data-theme', theme); $('#mthv').textContent = THN[theme]; }
 applyTheme();
-$('#mth').onclick = () => { theme = TH[(TH.indexOf(theme) + 1) % 3]; localStorage.setItem('th', theme); applyTheme(); };
+$('#mth').onclick = e => {
+  theme = TH[(TH.indexOf(theme) + 1) % 3]; localStorage.setItem('th', theme);
+  if (!document.startViewTransition || RM.matches) { applyTheme(); return; }
+  const r = e.currentTarget.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2, R = Math.hypot(Math.max(x, innerWidth - x), Math.max(y, innerHeight - y));
+  const vt = document.startViewTransition(() => applyTheme());   // رنگ تازه به شکل دایره از دکمه پخش می‌شود
+  vt.ready.then(() => document.documentElement.animate({ clipPath: ['circle(0px at ' + x + 'px ' + y + 'px)', 'circle(' + R + 'px at ' + x + 'px ' + y + 'px)'] }, { duration: 400, easing: 'ease-out', pseudoElement: '::view-transition-new(root)' })).catch(() => {});
+};
 $('#mbio').onclick = async () => {
   MS.classList.remove('on');
   if (bioEnabled) {
@@ -1488,6 +1969,38 @@ $('#mbio').onclick = async () => {
 };
 $('#mrem').onclick = () => { MS.classList.remove('on'); renderRP(); PGR.classList.add('on'); };
 $('#mtr').onclick = () => { MS.classList.remove('on'); openTrash(); };
+/* بکاپ‌های خودکار سرور (نسخه‌ی ۱.۹) */
+const BKS = $('#bks'), BK_KIND = { daily: 'روزانه', weekly: 'هفتگی', manual: 'دستی', prerestore: 'قبل از بازیابی' };
+const bkWhen = ms => new Date(ms).toLocaleString('fa-IR', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+let bkBusy = false;
+async function loadBackups() {
+  try {
+    const r = await api('/backups');
+    $('#mbkv').textContent = r.last ? bkWhen(r.last) : 'هنوز نه';
+    $('#bkst').textContent = r.last ? 'آخرین نسخه: ' + bkWhen(r.last) + ' · هر شب ساعت ' + fa(r.hour) + ' · ' + fa(r.keep.daily) + ' روزانه و ' + fa(r.keep.weekly) + ' هفتگی نگه داشته می‌شود' : 'هنوز بکاپی ساخته نشده؛ بکاپ شبانه خودکار ساخته می‌شود.';
+    $('#bkl').innerHTML = r.items.map(i => '<li class="bki" data-n="' + esc(i.name) + '"><span><b>' + BK_KIND[i.kind] + ' · ' + bkWhen(i.created) + '</b><small>' + fmtSize(i.size) + (i.notes != null ? ' · ' + fa(i.notes) + ' یادداشت' : '') +
+      '</small></span><a class="sm" href="/api/backups/' + encodeURIComponent(i.name) + '" download>دانلود</a><button class="sm" data-a="rs" type="button">بازیابی</button></li>').join('') || '<li class="empty">فهرست خالی است</li>';
+  } catch (e) { if (e.message !== '401') { $('#bkst').textContent = 'برای دیدن بکاپ‌ها باید به سرور وصل باشی'; $('#bkl').innerHTML = ''; } }
+}
+$('#mbk').onclick = () => { MS.classList.remove('on'); BKS.classList.add('on'); loadBackups(); };
+$('#bknow').onclick = async function () {
+  if (bkBusy) return; bkBusy = true; this.disabled = true; this.textContent = 'در حال ساخت و تست بکاپ…';
+  try { await api('/backups/run', { method: 'POST' }); say('بکاپ ساخته و تست شد'); await loadBackups(); }
+  catch (e) { say(e.message || 'بکاپ ساخته نشد'); }
+  bkBusy = false; this.disabled = false; this.textContent = 'همین الان بکاپ بگیر';
+};
+$('#bkl').onclick = async e => {
+  const b = e.target.closest('[data-a="rs"]'); if (!b || bkBusy) return;
+  if (!b.classList.contains('arm')) { b.classList.add('arm'); b.textContent = 'مطمئنی؟'; setTimeout(() => { b.classList.remove('arm'); b.textContent = 'بازیابی'; }, 4000); return; }
+  bkBusy = true; b.disabled = true; b.textContent = 'در حال بازیابی…';
+  try {
+    await flushAll(); await syncDirty();
+    if (ED.classList.contains('on')) closeEd();
+    const r = await api('/backups/' + encodeURIComponent(b.closest('.bki').dataset.n) + '/restore', { method: 'POST' });
+    await load(); BKS.classList.remove('on'); say(fa(r.notes) + ' یادداشت بازیابی شد · نسخه‌ی قبلی هم نگه داشته شد');
+  } catch (err) { say(err.message || 'بازیابی نشد'); b.disabled = false; b.classList.remove('arm'); b.textContent = 'بازیابی'; }
+  bkBusy = false;
+};
 $('#mim').onclick = () => $('#fz').click();
 $('#fz').onchange = async function () {
   const f = this.files[0]; this.value = ''; if (!f) return; MS.classList.remove('on'); say('در حال بازیابی…');
@@ -1550,6 +2063,8 @@ function optsDraw(n) {
   const all = Array.from(new Set(notes.reduce((a, x) => a.concat(x.tags || []), []))).filter(t => n.tags.indexOf(t) < 0).sort();
   $('#ocp').innerHTML = [1, 2, 3, 4, 5].map(i => '<button class="cb' + (n.color === i ? ' on' : '') + '" data-c="' + i + '" style="--c:var(--p' + i + ')" aria-label="رنگ ' + fa(i) + '"></button>').join('');
   $('#oip').innerHTML = [['k', 'مشکی'], ['b', 'آبی'], ['r', 'قرمز']].map((c, i) => '<button class="cb' + ((n.ink || 0) === i ? ' on' : '') + '" data-ink="' + i + '" style="--c:var(--pen-' + c[0] + ')" aria-label="رنگ قلم ' + c[1] + '"></button>').join('');
+  $('#ofl').innerHTML = [{ id: '', name: 'همه' }].concat(folders).map(f => '<button class="ft' + ((n.folder || '') === f.id ? ' on' : '') + '" data-fo="' + esc(f.id) + '">' + esc(f.name) + '</button>').join('');
+  $('#opp').innerHTML = [['ruled', 'خط‌دار'], ['grid', 'شطرنجی'], ['dots', 'نقطه‌ای'], ['blank', 'ساده']].map(b => '<button class="ft' + ((n.pages[pi].bg || 'ruled') === b[0] ? ' on' : '') + '" data-bg="' + b[0] + '">' + b[1] + '</button>').join('');
   const ol = $('#olive'); ol.classList.toggle('on', !!n.live); ol.setAttribute('aria-pressed', n.live ? 'true' : 'false');
   $('#olivev').textContent = n.live ? 'روشن' : 'خاموش';
   $('#otg').innerHTML = n.tags.map(t => '<button class="ft on" data-t="' + esc(t) + '">' + esc(t) + ' ×</button>').join('');
@@ -1562,6 +2077,8 @@ function optsDraw(n) {
 $('#mo').onclick = () => { const n = cn(); optsDraw(n); $('#odel').textContent = 'انتقال به سطل زباله'; $('#odp').textContent = 'حذف این صفحه'; OS.classList.add('on'); };
 $('#ocp').onclick = e => { const b = e.target.closest('.cb'); if (!b) return; const n = cn(); n.color = +b.dataset.c; push(n); optsDraw(n); };
 $('#oip').onclick = e => { const b = e.target.closest('.cb'); if (!b) return; const n = cn(); n.ink = +b.dataset.ink; push(n); pages.querySelectorAll('.front').forEach(f => f.dataset.ink = n.ink); optsDraw(n); };
+$('#ofl').onclick = e => { const b = e.target.closest('[data-fo]'); if (!b) return; const n = cn(); if (!navigator.onLine && b.dataset.fo) return say('برای انتقال به پوشه اینترنت لازم است'); n.folder = b.dataset.fo; push(n); optsDraw(n); render(); };
+$('#opp').onclick = e => { const b = e.target.closest('[data-bg]'); if (!b) return; const n = cn(), pg = n.pages[pi]; pg.bg = b.dataset.bg; savePage(n, pg); pages.querySelectorAll('.front').forEach(f => { f.dataset.bg = pg.bg; }); optsDraw(n); };
 $('#olive').onclick = () => { const n = cn(); n.live = n.live ? 0 : 1; push(n); optsDraw(n); info(); say(n.live ? 'لایو روشن شد' : 'لایو خاموش شد'); };
 $('#otg').onclick = e => { const b = e.target.closest('.ft'); if (!b) return; const n = cn(); n.tags = n.tags.filter(t => t !== b.dataset.t); push(n); optsDraw(n); };
 $('#osg').onclick = e => { const b = e.target.closest('.ft'); if (!b) return; const n = cn(); if (n.tags.length < 12) { n.tags.push(b.dataset.s); push(n); optsDraw(n); } };
@@ -1574,13 +2091,54 @@ $('#ocopy').onclick = async () => {
   const n = cn(), out = [titleOf(n)];
   n.pages.forEach((p, i) => {
     if (n.pages.length > 1) out.push('— صفحه ' + fa(i + 1) + ' —');
-    if (p.kind === 'text') p.blocks.forEach(b => out.push(b.t === 'list' ? b.items.map((it, i) => (b.kind === 'bullet' ? '• ' : b.kind === 'number' ? (i + 1) + '. ' : (it.done ? '[x] ' : '[ ] ')) + it.text).join('\n') : b.t === 'img' ? '[عکس: ' + (b.name || '') + ']' : b.t === 'mark' ? '' : b.t === 'draw' ? '[نقاشی]' : b.v));
+    if (p.kind === 'text') p.blocks.forEach(b => out.push(b.t === 'list' ? b.items.map((it, i) => (b.kind === 'bullet' ? '• ' : b.kind === 'number' ? (i + 1) + '. ' : (it.done ? '[x] ' : '[ ] ')) + it.text).join('\n') : b.t === 'img' ? '[عکس: ' + (b.name || '') + ']' : b.t === 'mark' ? '' : b.t === 'draw' ? '[نقاشی]' : b.t === 'table' ? b.rows.map(r => r.join('\t')).join('\n') : b.v));
   });
   try { await navigator.clipboard.writeText(out.filter(x => String(x).trim()).join('\n\n')); say('متن کپی شد'); } catch (e) { say('کپی نشد'); } OS.classList.remove('on');
 };
-$('#oclr').onclick = () => {
-  const n = cn(), pg = n.pages[pi]; pg.blocks.forEach(b => { if (b.t === 'list' && (b.kind || 'check') === 'check') b.items = b.items.filter(i => !i.done); });
+$('#oclr').onclick = async () => {
+  const n = cn(), pg = n.pages[pi]; await snapNow(n, pg); pg.blocks.forEach(b => { if (b.t === 'list' && (b.kind || 'check') === 'check') b.items = b.items.filter(i => !i.done); });
   savePage(n, pg); pg._redraw && pg._redraw(); OS.classList.remove('on'); say('موارد انجام‌شده حذف شد');
+};
+/* ---------- تاریخچه‌ی صفحه (۲.۱): نوار زمان پایین صفحه؛ با کشیدن، خود کاغذ نسخه‌ی آن لحظه را نشان می‌دهد ---------- */
+async function snapNow(n, pg) {   // وضعیت فعلی را روی سرور نسخه می‌کند (قبل از کارهای مخرب)
+  if (!navigator.onLine || n._new && !n._dirty) return;
+  try { if (n._dirty || timers[n.id]) await push(n); await api('/notes/' + n.id + '/pages/' + pg.id + '/snapshot', { method: 'POST' }); } catch (e) {}
+}
+const HB = $('#hbar'); let hist = null;
+const hWhen = ms => new Date(ms).toLocaleString('fa-IR', { weekday: 'short', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+function histShow(k) {
+  const h = hist, v = h.list[k], last = k === h.list.length - 1;
+  $('#hwhen').textContent = last ? 'اکنون (نسخه‌ی فعلی)' : hWhen(v.created); $('#hgo').disabled = last;
+  const pgx = last ? h.n.pages[h.pi] : Object.assign({ id: h.pid, kind: v.kind }, JSON.parse(JSON.stringify(v)));
+  const tmp = Object.assign({}, h.n, { pages: [pgx], _ro: true });
+  pages.innerHTML = '<div class="edge e2"></div><div class="edge e1"></div>';
+  const sh = mkSheet(tmp, 0); sh.inert = true; sh.classList.add('ro'); pages.appendChild(sh);
+}
+async function openHist() {
+  const n = cn(), pg = n.pages[pi]; OS.classList.remove('on');
+  if (!navigator.onLine) { say('تاریخچه به اینترنت نیاز دارد'); return; }
+  try {
+    if (n._new || n._dirty || timers[n.id]) await push(n);
+    const r = await api('/notes/' + n.id + '/pages/' + pg.id + '/versions');
+    if (!r.versions.length) { say('هنوز نسخه‌ی قبلی برای این صفحه نیست'); return; }
+    hist = { n, pi, pid: pg.id, list: r.versions.concat([{ created: Date.now(), cur: 1 }]) };
+  } catch (e) { say('تاریخچه گرفته نشد'); return; }
+  const rg = $('#hrange'); rg.max = hist.list.length - 1; rg.value = rg.max; HB.hidden = false; ED.classList.add('hist'); histShow(+rg.value);
+  anim(HB, [{ transform: 'translateY(100%)' }, { transform: 'none' }], { duration: 320, easing: 'cubic-bezier(.2,.9,.3,1)' });
+}
+function closeHist() { if (!hist) return; const h = hist; hist = null; HB.hidden = true; ED.classList.remove('hist'); if (curN() === h.n) refreshSheet(); }
+$('#ohis').onclick = openHist; $('#hx').onclick = closeHist;
+$('#hrange').oninput = e => hist && histShow(+e.target.value);
+$('#hgo').onclick = async () => {
+  const h = hist, v = h.list[+$('#hrange').value]; if (!h || v.cur) return;
+  const n = h.n, pg = n.pages[h.pi]; await snapNow(n, pg);   // قبل از برگشتن، وضعیت فعلی هم نسخه می‌شود
+  if (v.kind === 'ink') { pg.strokes = JSON.parse(JSON.stringify(v.strokes || [])); pg.marks = JSON.parse(JSON.stringify(v.marks || [])); pg.stamp = v.stamp || ''; pg.bg = v.bg || 'ruled'; }
+  else pg.blocks = JSON.parse(JSON.stringify(v.blocks || [])).map(b => (b.id ? b : Object.assign(b, { id: newId() })));
+  savePage(n, pg); closeHist(); say('به نسخه‌ی ' + hWhen(v.created) + ' برگشت');
+};
+$('#oscan').onclick = () => {
+  OS.classList.remove('on'); const n = cn(), pg = n.pages[pi];
+  needPdfLib().then(() => Scan.open({ fa, say, onDone: file => addFiles(n, [file], pg.kind === 'text' && pg._insb ? pg._insb : blk => { const tp = n.pages.find(p => p.kind === 'text'); if (tp) { tp.blocks.splice(Math.max(0, tp.blocks.length - 1), 0, blk); tp._pd = true; save(n); refreshSheet(); } }) }));
 };
 $('#oap').onclick = () => addPageAfter('text'); $('#oai').onclick = () => addPageAfter('ink');
 $('#odp').onclick = () => { OS.classList.remove('on'); delPage(); };
@@ -1617,7 +2175,11 @@ $('#opin').onclick = () => { $('#ep').click(); OS.classList.remove('on'); };
 $('#orem').onclick = () => { OS.classList.remove('on'); $('#bl').click(); };
 $('#done').onpointerdown = e => e.preventDefault();
 $('#done').onclick = () => document.activeElement.blur();
-const typing = () => ED.classList.toggle('typing', !!document.activeElement.matches('#pages textarea, #pages input'));
+const setFocusMode = on => ED.classList.toggle('focus', !!on);   // حالت تمرکز: موقع نوشتن یا کشیدن، هدر محو می‌شود
+const typing = () => { const t = !!document.activeElement.matches('#pages textarea, #pages input'); ED.classList.toggle('typing', t); setFocusMode(t); };
+ED.addEventListener('pointerdown', e => { if (e.target.closest('.skc')) setFocusMode(true); else if (e.clientY < 56 && !e.target.closest('.hbar')) setFocusMode(false); }, true);
+const lastTop = new WeakMap();
+ED.addEventListener('scroll', e => { const el = e.target, p = lastTop.get(el) || 0; lastTop.set(el, el.scrollTop || 0); if ((el.scrollTop || 0) < p - 6) setFocusMode(false); }, true);
 document.addEventListener('focusin', typing); document.addEventListener('focusout', () => setTimeout(typing, 50));
 
 /* ---------- نوتیفیکیشن ---------- */
@@ -1721,7 +2283,7 @@ async function handleShare() {   // متن، لینک یا فایلی که از 
     render(); await push(n); openEd(n.id);
     const fl = [];
     for (const k of meta.files || []) { const r = await c.match(k); if (r) { const b = await r.blob(); fl.push(new File([b], decodeURIComponent(r.headers.get('X-Name') || 'file'), { type: b.type })); } }
-    if (fl.length) await addFiles(n, fl);
+    if (fl.length) await addFiles(n, fl, blk => { const pg = n.pages[0], bl = pg.blocks; bl.splice(Math.max(0, bl.length - 1), 0, blk); pg._pd = true; save(n); });
     await caches.delete('notes-share'); say('به دفترچه اضافه شد');
   } catch (e) { say('دریافت از برنامه‌ی دیگر ناموفق بود'); }
 }
@@ -1730,7 +2292,7 @@ async function handleShare() {   // متن، لینک یا فایلی که از 
   localStorage.removeItem('nc');   // کش نسخه‌ی قبلی (قبل از صفحه و بلوک)
   try { await bioCheck(); } catch (e) { console.warn('بررسی وضعیت بیومتریک ناموفق بود', e); }
   const c = await loadCache();
-  if (c) { notes = c.notes.map(normNote); since = c.since || 0; pendDel = c.del || []; render(); gate.classList.remove('on'); }
+  if (c) { notes = c.notes.map(normNote); since = c.since || 0; pendDel = c.del || []; folders = c.folders || []; render(); gate.classList.remove('on'); }
   try {
     await api('/me');
     if (c) await sync(); else await load();
@@ -1816,7 +2378,7 @@ function drawEl(blk, commit, remove) {
   ['', '#6b7280', '#a16207', '#d6403a', '#ea580c', '#e0a100', '#65a30d', '#15803d', '#0d9488', '#0891b2', '#2f6bd8', '#4338ca', '#7c3aed', '#c026d3', '#db2777'].forEach(c => {
     const x = document.createElement('button'); x.type = 'button'; x.style.background = c || 'var(--pen)'; x.setAttribute('aria-label', 'رنگ ' + (c || 'اصلی')); x.onclick = () => choose(c); pal.appendChild(x); });
   const own = document.createElement('input'); own.type = 'color'; own.title = 'رنگ دلخواه'; own.onchange = () => choose(own.value); pal.appendChild(own); bar.appendChild(pal);
-  const O = objLayer({ unit: .36, host: el, list: () => blk.objs, sc: () => k, pt: e => at(e), redraw: () => paint(), log: e => hist.push(e), save: () => { paint(); commit(); },
+  const O = objLayer({ unit: .36, host: el, list: () => blk.objs, sc: () => k, pt: e => at(e), redraw: () => paint(), log: e => hist.push(e), unlog: e => { const k = hist.lastIndexOf(e); if (k > -1) hist.splice(k, 1); }, save: () => { paint(); commit(); },
     room: below => el.getBoundingClientRect().top + below + 120 < innerHeight, cy: () => blk.h / 2 });
   const shp = shapeGrid(O.insert);
   btn('شکل‌ها', 'M4 4h9v9H4zM15 11a5 5 0 1 0 .1 0z', () => { O.deselect(); pal.hidden = true; shp.hidden = !shp.hidden; });
@@ -1890,7 +2452,13 @@ function objLayer(env) {
       const r = document.createElement('input'); r.type = 'range'; r.min = 10; r.max = 100; r.value = sel.a * 100; let b;
       r.oninput = () => { b = b || clone(sel); sel.a = r.value / 100; env.redraw(); }; r.onchange = () => { keep(sel, b); b = null; }; c.appendChild(r); }));
     act('کپی', ico('M8 8h11v11H8zM5 15V5h10M13.5 11v5M11 13.5h5'), () => { const c = clone(sel); c.x += 30 * U; c.y += 30 * U; objBounds(c); add(c); });
-    act('حذف', ico('M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12'), () => { const o2 = sel, i = env.list().indexOf(o2); env.list().splice(i, 1); env.log({ l: env.list(), t: 'x', i, o: o2, s: null }); deselect(); env.save(); }).className = 'del';
+    act('حذف', ico('M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12'), () => {
+      const o2 = sel, i = env.list().indexOf(o2), e = { l: env.list(), t: 'x', i, o: o2, s: null }, g = box.cloneNode(false); env.list().splice(i, 1); env.log(e);
+      env.host.appendChild(g); const an = anim(g, [{ opacity: 1, transform: g.style.transform + ' scale(1)' }, { opacity: 0, transform: g.style.transform + ' scale(.6)' }], { duration: 220, easing: 'ease-in' });
+      if (an) an.onfinish = () => g.remove(); else g.remove();
+      deselect(); env.save();
+      say('حذف شد', { fn: () => { env.unlog(e); env.list().splice(Math.min(i, env.list().length), 0, o2); env.save(); select(o2); } });
+    }).className = 'del';
     env.host.append(box, fb); place();
   }
   function place() {

@@ -1,6 +1,6 @@
 /* Service worker: offline shell + push reminders */
-const V = 'notes-v23', FONTS = 'notes-fonts', THUMBS = 'notes-thumbs';
-const SHELL = ['/', '/style.css', '/app.js', '/pdf.js', '/manifest.json', '/icon.svg', '/icon-192.png'];
+const V = 'notes-v24', FONTS = 'notes-fonts', THUMBS = 'notes-thumbs';
+const SHELL = ['/', '/style.css', '/app.js', '/pdf.js', '/scan.js', '/manifest.json', '/icon.svg', '/icon-192.png'];
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(V).then(c => c.addAll(SHELL.map(u => new Request(u, { cache: 'reload' })))).then(() => self.skipWaiting()));
@@ -37,6 +37,7 @@ self.addEventListener('fetch', e => {
       }));
       return;
     }
+    if (u.pathname.startsWith('/s/')) return;            // صفحه‌ی لینک اشتراک هرگز کش نمی‌شود
     if (u.pathname.startsWith('/api/')) return;          // data always from the network (the app keeps its own cache)
     e.respondWith(fetch(r, { cache: 'no-cache' }).then(res => {   // network first, so updates show up; cache is the offline fallback
       if (res.ok) { const cp = res.clone(); caches.open(V).then(c => c.put(r, cp)); }
@@ -58,7 +59,7 @@ self.addEventListener('push', e => {
     { year: 'numeric', month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit' }).format(new Date());
   e.waitUntil(self.registration.showNotification(d.title || 'یادآوری', {
     body: (d.body ? d.body + '\n' : '') + now, tag: d.id || 'note', icon: '/icon-192.png', badge: '/icon-192.png', dir: 'rtl', lang: 'fa',
-    data: { id: d.id, url: d.url || '/' }, requireInteraction: true,
+    data: { id: d.id, task: d.task || '', url: d.url || '/' }, requireInteraction: true,
     actions: [{ action: 's3', title: '۳ دقیقه بعد' }, { action: 's5', title: '۵ دقیقه بعد' },
               { action: 's10', title: '۱۰ دقیقه بعد' }, { action: 's60', title: '۱ ساعت بعد' }]
   }));
@@ -67,7 +68,7 @@ self.addEventListener('push', e => {
 self.addEventListener('notificationclick', e => {
   const d = e.notification.data || {}; e.notification.close();
   if (/^s(3|5|10|60)$/.test(e.action)) {
-    e.waitUntil(fetch('/api/notes/' + d.id + '/snooze', { method: 'POST', credentials: 'same-origin',
+    e.waitUntil(fetch(d.task ? '/api/tasks/' + d.task + '/snooze' : '/api/notes/' + d.id + '/snooze', { method: 'POST', credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ minutes: +e.action.slice(1) }) }));
     return;
   }

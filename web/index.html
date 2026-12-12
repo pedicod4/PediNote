@@ -27,7 +27,9 @@
   <div class="sf"><input id="q" type="search" placeholder="جستجو در عنوان، متن و برچسب"><div class="fl" id="fl"></div></div>
 </header>
 
+<nav class="fcol" id="fcol" aria-label="پوشه‌ها"><h3>پوشه‌ها</h3><div class="fl2" id="fcl"></div></nav>
 <ul class="list" id="list"></ul>
+<button class="sfab" id="sfab" type="button" aria-label="جستجو"><svg class="ic" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/></svg></button>
 <div class="split" id="split" role="separator" aria-orientation="vertical" aria-label="تغییر عرض فهرست" tabindex="0" title="بکش تا عرض فهرست عوض شود · دوبار کلیک: اندازه‌ی پیش‌فرض"></div>
 
 <div class="ver" id="ver" hidden>دفترچه · نسخه <span id="vernum"></span></div>
@@ -54,6 +56,11 @@
     <button class="rb lk" data-lock aria-label="قفل کن و خارج شو"><svg class="ic" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="9" rx="3"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg></button>
   </div>
   <div class="stage" id="stage"><div id="pages"></div></div>
+  <div class="hbar" id="hbar" hidden>
+    <time id="hwhen"></time>
+    <input type="range" id="hrange" min="0" max="0" value="0" aria-label="نوار زمان">
+    <div class="ac"><button class="no" id="hx" type="button">بستن</button><button class="ok" id="hgo" type="button">برگردون به این نسخه</button></div>
+  </div>
   <aside class="side" id="side"></aside>
 </section>
 
@@ -104,12 +111,55 @@
 
 <section class="rs" id="ms" aria-label="منو"><div class="bd"></div><div class="pn">
   <button class="mi" id="mrem"><svg class="ic" viewBox="0 0 24 24"><path d="M6 17V11a6 6 0 0 1 12 0v6l1.5 2h-15zM10 21h4"/></svg>یادآوری‌ها<em id="mremc"></em></button>
+  <button class="mi" id="mtk" type="button"><svg class="ic" viewBox="0 0 24 24"><path d="M5 12l4 4 10-10M5 20h14"/></svg>کارها<em id="mtkc"></em></button>
+  <button class="mi" id="mshl" type="button"><svg class="ic" viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></svg>لینک‌های اشتراک<em id="mshc"></em></button>
   <button class="mi" id="mtr"><svg class="ic" viewBox="0 0 24 24"><path d="M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12"/></svg>سطل زباله</button>
   <button class="mi" id="mth"><svg class="ic" viewBox="0 0 24 24"><path d="M20 14A8 8 0 0 1 10 4a8 8 0 1 0 10 10z"/></svg>تم<em id="mthv"></em></button>
   <button class="mi" id="mbio" type="button" aria-pressed="false"><svg class="ic" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="9" rx="3"/><path d="M8 11V8a4 4 0 0 1 8 0v3M12 15v2"/></svg>اثر انگشت / Face ID<em id="mbiov">خاموش</em></button>
+  <button class="mi" id="mbk" type="button"><svg class="ic" viewBox="0 0 24 24"><path d="M4 7c0-1.7 3.6-3 8-3s8 1.3 8 3-3.6 3-8 3-8-1.3-8-3zM4 7v5c0 1.7 3.6 3 8 3s8-1.3 8-3V7M4 12v5c0 1.7 3.6 3 8 3s8-1.3 8-3v-5"/></svg>بکاپ‌های خودکار<em id="mbkv"></em></button>
   <a class="mi" href="/api/export" download><svg class="ic" viewBox="0 0 24 24"><path d="M12 4v11m-5-4 5 5 5-5M5 20h14"/></svg>دانلود بکاپ (ZIP)</a>
   <button class="mi" id="mim"><svg class="ic" viewBox="0 0 24 24"><path d="M12 20V9m-5 4 5-5 5 5M5 4h14"/></svg>بازیابی از بکاپ</button>
   <button class="mi" id="mhr" type="button"><svg class="ic" viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2 6M20 5v6h-6"/></svg>رفرش کامل برنامه</button>
+</div></section>
+
+<section class="rs" id="bks" aria-label="بکاپ‌های خودکار"><div class="bd"></div><div class="pn">
+  <h3>بکاپ‌های خودکار</h3>
+  <p class="pdst" id="bkst">…</p>
+  <button class="ok" id="bknow" type="button">همین الان بکاپ بگیر</button>
+  <ul class="bkl" id="bkl"></ul>
+</div></section>
+
+<section class="rs" id="shs" aria-label="لینک اشتراک"><div class="bd"></div><div class="pn">
+  <h3>لینک اشتراک فقط‌خواندنی</h3>
+  <div id="shnew">
+    <p class="pdst">فقط همین یادداشت دیده می‌شود و کسی نمی‌تواند چیزی را تغییر بدهد. هر وقت خواستی باطلش کن.</p>
+    <div class="tg" id="shd"><button class="ft" data-d="1">۱ روز</button><button class="ft on" data-d="7">۷ روز</button><button class="ft" data-d="30">۳۰ روز</button><button class="ft" data-d="0">بدون انقضا</button></div>
+    <input id="shp" type="text" autocomplete="off" placeholder="رمز (اختیاری)" maxlength="100" aria-label="رمز لینک">
+    <button class="ok" id="shgo" type="button">ساخت لینک</button>
+    <div id="shres" hidden><input id="shu" readonly aria-label="لینک ساخته‌شده"><div class="ac"><button class="no" id="shcp" type="button">کپی</button><button class="no" id="shsh" type="button">اشتراک</button></div><p class="pdst">این لینک فقط همین الان نمایش داده می‌شود؛ بعداً فقط می‌توانی باطلش کنی.</p></div>
+  </div>
+  <h3>لینک‌های فعال</h3>
+  <ul class="bkl" id="shl"></ul>
+</div></section>
+
+<section class="rs" id="tks" aria-label="کار"><div class="bd"></div><div class="pn">
+  <h3 id="tkh">کار جدید</h3>
+  <input id="tkt" maxlength="500" placeholder="چه کاری؟" aria-label="متن کار">
+  <input id="tko" maxlength="80" placeholder="مسئول (اختیاری)" aria-label="مسئول">
+  <div class="tg" id="tkd"><button class="ft on" data-q="none">بدون موعد</button><button class="ft" data-q="today">امروز ۱۷</button><button class="ft" data-q="tom">فردا ۹</button><button class="ft" data-q="week">هفته‌ی بعد</button></div>
+  <input id="tkdt" type="datetime-local" aria-label="موعد دقیق">
+  <div class="tg" id="tkst"><button class="ft on" data-s="todo">انجام‌نشده</button><button class="ft" data-s="doing">در حال انجام</button><button class="ft" data-s="done">انجام شد</button></div>
+  <div class="ac"><button class="no" id="tkdel" type="button" hidden>حذف</button><button class="ok" id="tksv" type="button">ذخیره</button></div>
+</div></section>
+
+<section class="tkp" id="tkp" aria-label="کارها" hidden>
+  <header><button class="rb" id="tkx" type="button" aria-label="بستن"><svg class="ic" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></button><b>کارها</b><button class="rb" id="tkn" type="button" aria-label="کار تازه"><svg class="ic" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button></header>
+  <div id="tkl"></div>
+</section>
+
+<section class="rs" id="fos" aria-label="پوشه‌ها"><div class="bd"></div><div class="pn">
+  <h3 id="fost">پوشه‌ها</h3>
+  <div class="fl2" id="fosl"></div>
 </div></section>
 
 <section class="rs" id="dts" aria-label="تاریخ و ساعت"><div class="bd"></div><div class="pn">
@@ -121,9 +171,15 @@
 <section class="rs" id="os" aria-label="گزینه‌های یادداشت"><div class="bd"></div><div class="pn">
   <button class="mi" id="opin" type="button">سنجاق<em></em></button>
   <button class="mi" id="orem" type="button">یادآوری<em></em></button>
+  <button class="mi" id="oshr" type="button"><svg class="ic" viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></svg>لینک اشتراک فقط‌خواندنی</button>
+  <button class="mi" id="ohis" type="button"><svg class="ic" viewBox="0 0 24 24"><path d="M4 12a8 8 0 1 0 2.5-5.8M4 5v4h4M12 8v4l3 2"/></svg>تاریخچه‌ی این صفحه</button>
   <button class="mi" type="button" data-lock>قفل کن و خارج شو</button>
   <h3>رنگ یادداشت</h3>
   <div class="cp" id="ocp"></div>
+  <h3>پوشه</h3>
+  <div class="tg" id="ofl"></div>
+  <h3>کاغذ</h3>
+  <div class="tg" id="opp"></div>
   <h3>رنگ قلم</h3>
   <div class="cp" id="oip"></div>
   <h3>همگامی زنده</h3>
@@ -135,7 +191,7 @@
   <div class="tg" id="otg"></div>
   <input id="oti" placeholder="برچسب جدید، بعد Enter" enterkeyhint="done">
   <div class="tg" id="osg"></div>
-  <div class="ac"><button class="no" id="ocopy">کپی متن</button><button class="no" id="oclr">حذف انجام‌شده‌ها</button></div>
+  <div class="ac"><button class="no" id="oscan">اسکن سند</button><button class="no" id="ocopy">کپی متن</button><button class="no" id="oclr">حذف انجام‌شده‌ها</button></div>
   <h3>صفحه‌ها</h3>
   <div class="ac"><button class="no" id="oap">صفحه‌ی متن جدید</button><button class="no" id="oai">صفحه‌ی قلم جدید</button></div>
   <button class="no" id="odp">حذف این صفحه</button>
@@ -165,6 +221,9 @@
   <div class="vbar">
     <button class="rb" id="vc" aria-label="بستن"><svg class="ic" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
     <div class="cnt" id="vt"></div>
+    <button class="rb" id="vz" aria-label="نمایش بزرگ‌نمایی‌پذیر" hidden><svg class="ic" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4M11 8v6M8 11h6"/></svg></button>
+    <button class="rb" id="vsv" aria-label="ذخیره‌ی عکس علامت‌گذاری‌شده" hidden><svg class="ic" viewBox="0 0 24 24"><path d="M5 4h11l3 3v13H5zM8 4v5h7V4M8 20v-6h8v6"/></svg></button>
+    <button class="rb" id="vsh" aria-label="اشتراک عکس علامت‌گذاری‌شده" hidden><svg class="ic" viewBox="0 0 24 24"><circle cx="6" cy="12" r="2.4"/><circle cx="17" cy="6" r="2.4"/><circle cx="17" cy="18" r="2.4"/><path d="M8.2 11l6.6-3.7M8.2 13l6.6 3.7"/></svg></button>
     <a class="rb" id="vd" aria-label="دانلود"><svg class="ic" viewBox="0 0 24 24"><path d="M12 4v11m-5-4 5 5 5-5M5 20h14"/></svg></a>
     <button class="rb tr" id="vx" aria-label="حذف"><svg class="ic" viewBox="0 0 24 24"><path d="M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12"/></svg></button>
   </div>
@@ -194,6 +253,7 @@
 </section>
 
 <script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js"></script>
+<script src="/scan.js"></script>
 <script src="/app.js"></script>
 </body>
 </html>

@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 from fastapi import Depends, FastAPI, File, HTTPException, Request, Response, UploadFile
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from starlette.background import BackgroundTask
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -21,6 +21,7 @@ from webauthn.helpers import options_to_json
 from webauthn.helpers.exceptions import WebAuthnException
 from webauthn.helpers.structs import AuthenticatorSelectionCriteria, PublicKeyCredentialDescriptor, ResidentKeyRequirement, UserVerificationRequirement
 
+from . import backup as bkp
 from .version import version
 
 DATA = Path(os.getenv("NOTES_DATA", "./data"))
@@ -33,6 +34,9 @@ VAPID_SUBJECT = os.getenv("VAPID_SUBJECT", "mailto:admin@example.com")
 TRASH_DAYS = int(os.getenv("TRASH_DAYS", "30"))
 MAX_IMPORT = int(os.getenv("MAX_IMPORT_MB", "500")) * 1024 * 1024
 COOKIE, SESSION_DAYS = "sid", 365
+BACKUP = bkp.Cfg(data=DATA, uploads=UPLOADS, tz=TZ, dir=Path(os.getenv("NOTES_BACKUP_DIR") or (DATA / "backups")),
+                 keep_daily=int(os.getenv("BACKUP_KEEP_DAILY", "7")), keep_weekly=int(os.getenv("BACKUP_KEEP_WEEKLY", "4")),
+                 hour=int(os.getenv("BACKUP_HOUR", "3")))
 REPEATS = ("none", "daily", "weekly", "monthly")
 INLINE_MIME = {"image/jpeg", "image/png", "image/webp", "image/gif", "application/pdf",
                "audio/webm", "audio/mp4", "audio/ogg", "audio/mpeg", "audio/aac", "audio/x-m4a"}
@@ -54,6 +58,15 @@ CREATE TABLE IF NOT EXISTS push(endpoint TEXT PRIMARY KEY, p256dh TEXT, auth TEX
 CREATE TABLE IF NOT EXISTS pages(id TEXT PRIMARY KEY, note_id TEXT NOT NULL, idx INT, kind TEXT DEFAULT 'text',
   data TEXT DEFAULT '{}', updated INT);
 CREATE INDEX IF NOT EXISTS pages_note ON pages(note_id, idx);
+CREATE TABLE IF NOT EXISTS folders(id TEXT PRIMARY KEY, name TEXT NOT NULL, sort INT DEFAULT 0, created INT, updated INT, deleted INT DEFAULT 0);
+CREATE TABLE IF NOT EXISTS shares(id TEXT PRIMARY KEY, token_hash TEXT UNIQUE NOT NULL, note_id TEXT NOT NULL, created INT, expires INT,
+  pw TEXT DEFAULT '', revoked INT DEFAULT 0, views INT DEFAULT 0);
+CREATE TABLE IF NOT EXISTS tasks(id TEXT PRIMARY KEY, note_id TEXT NOT NULL, page_id TEXT DEFAULT '', block_id TEXT DEFAULT '', text TEXT DEFAULT '',
+  owner TEXT DEFAULT '', due INT, status TEXT DEFAULT 'todo', fired INT DEFAULT 0, fid TEXT DEFAULT '', at INT, created INT, updated INT);
+CREATE INDEX IF NOT EXISTS tasks_note ON tasks(note_id);
+CREATE TABLE IF NOT EXISTS page_versions(id INTEGER PRIMARY KEY AUTOINCREMENT, note_id TEXT NOT NULL, page_id TEXT NOT NULL,
+  kind TEXT DEFAULT 'text', data TEXT DEFAULT '{}', created INT);
+CREATE INDEX IF NOT EXISTS pv_page ON page_versions(page_id, id);
 CREATE VIRTUAL TABLE IF NOT EXISTS fts USING fts5(id UNINDEXED, text, tokenize='unicode61 remove_diacritics 2');
 CREATE TABLE IF NOT EXISTS webauthn_credentials(
   id TEXT PRIMARY KEY, public_key BLOB NOT NULL, sign_count INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL);
@@ -91,6 +104,8 @@ def init_db():
             c.execute("ALTER TABLE notes ADD COLUMN tags TEXT DEFAULT '[]'")
         if "live" not in cols:
             c.execute("ALTER TABLE notes ADD COLUMN live INT DEFAULT 0")
+        if "folder" not in cols:
+            c.execute("ALTER TABLE notes ADD COLUMN folder TEXT DEFAULT ''")
         migrate_pages(c)
 
 
@@ -201,7 +216,10 @@ def clean_marks(marks) -> list:
 def page_data_json(kind: str, blocks: list, strokes: list, bg: str = "ruled", stamp: str = "", marks=None) -> str:
     bg = bg if bg in ("ruled", "grid", "dots", "blank") else "ruled"
     if kind == "text":
-        return json.dumps({"blocks": blocks}, ensure_ascii=False)
+        d = {"blocks": blocks}
+        if bg != "ruled":
+            d["bg"] = bg
+        return json.dumps(d, ensure_ascii=False)
     d: dict = {"strokes": strokes, "bg": bg}
     if stamp:
         d["stamp"] = str(stamp)[:120]
@@ -229,6 +247,8 @@ def page_texts(c, nid: str) -> list[str]:
                 out.append(str(b.get("v", "")))
             elif b.get("t") == "list":
                 out += [str(i.get("text", "")) for i in b.get("items", [])]
+            elif b.get("t") == "table":
+                out += [str(x) for row in b.get("rows", []) if isinstance(row, list) for x in row]
     return out
 
 
@@ -252,6 +272,33 @@ def migrate_pages(c):
         reindex(c, r["id"])
 
 
+# ---------- تاریخچه‌ی صفحه‌ها (۲.۱) ----------
+VERSION_GAP = int(os.getenv("VERSION_GAP_MIN", "10")) * 60_000     # در حین ویرایش حداکثر هر ۱۰ دقیقه یک نسخه
+VERSION_KEEP = int(os.getenv("VERSION_KEEP", "60"))                 # حداکثر نسخه برای هر صفحه
+
+
+def _blank(data: str) -> bool:
+    d = json.loads(data or "{}")
+    return not d.get("strokes") and not any(b.get("v") or b.get("items") or b.get("t") in ("img", "draw", "table") for b in d.get("blocks", []))
+
+
+def snapshot_page(c, pid: str, force: bool = False, t: int | None = None) -> bool:
+    """محتوای فعلیِ صفحه را به‌عنوان یک نسخه نگه می‌دارد (اگر فاصله از نسخه‌ی قبلی ≥ ۱۰ دقیقه باشد، یا force)."""
+    r = c.execute("SELECT note_id,kind,data FROM pages WHERE id=?", (pid,)).fetchone()
+    if not r or _blank(r["data"]):
+        return False
+    t = t or now_ms()
+    last = c.execute("SELECT id,created,data FROM page_versions WHERE page_id=? ORDER BY id DESC LIMIT 1", (pid,)).fetchone()
+    if last and last["data"] == r["data"]:
+        return False
+    if last and not force and t - last["created"] < VERSION_GAP:
+        return False
+    c.execute("INSERT INTO page_versions(note_id,page_id,kind,data,created) VALUES(?,?,?,?,?)", (r["note_id"], pid, r["kind"], r["data"], t))
+    c.execute("DELETE FROM page_versions WHERE page_id=? AND id NOT IN (SELECT id FROM page_versions WHERE page_id=? ORDER BY id DESC LIMIT ?)",
+              (pid, pid, VERSION_KEEP))
+    return True
+
+
 def reconcile_pages(c, nid: str, refs: list, t: int, legacy: list | None):
     existing = {r["id"] for r in c.execute("SELECT id FROM pages WHERE note_id=?", (nid,))}
     if refs:
@@ -267,6 +314,7 @@ def reconcile_pages(c, nid: str, refs: list, t: int, legacy: list | None):
             else:
                 c.execute("INSERT INTO pages VALUES(?,?,?,?,?,?)", (ref.id, nid, i, ref.kind, "{}", t))
         for pid in existing - set(keep):
+            snapshot_page(c, pid, force=True, t=t)      # قبل از حذف صفحه همیشه نسخه ساخته می‌شود
             c.execute("DELETE FROM pages WHERE id=?", (pid,))
     elif not existing:   # a note always has at least one page
         for i, p in enumerate(legacy or [{"id": new_pid(), "kind": "text", "data": {"blocks": []}}]):
@@ -325,15 +373,23 @@ def due_check():
                 c.execute("UPDATE notes SET fired=1, updated=? WHERE id=?", (t, r["id"]))
             pv = preview(c, r["id"])
             msgs.append({"title": r["title"] or (pv[:20] or "یادآوری"), "body": pv, "id": r["id"], "url": "/#" + r["id"]})
+        for r in c.execute("SELECT t.*, n.title AS ntitle FROM tasks t JOIN notes n ON n.id=t.note_id WHERE n.deleted=0 AND t.status!='done' "
+                           "AND t.due IS NOT NULL AND t.fired=0 AND t.due<=?", (t,)).fetchall():
+            c.execute("UPDATE tasks SET fired=1 WHERE id=?", (r["id"],))   # موعدها هم مثل یادآوری‌ها: حداکثر یک بار
+            msgs.append({"title": "کار: " + (r["text"] or "")[:60], "body": ((r["owner"] + " · ") if r["owner"] else "") + (r["ntitle"] or ""),
+                         "id": r["note_id"], "task": r["id"], "url": "/#" + r["note_id"]})
     for m in msgs:
         send_push(m)
 
 
 async def ticker():
-    last_purge = 0.0
+    last_purge = last_backup = 0.0
     while True:
         try:
             await asyncio.to_thread(due_check)
+            if time.time() - last_backup > 600:          # بکاپ شبانه: هر ۱۰ دقیقه چک می‌شود که امروز ساخته شده یا نه
+                last_backup = time.time()
+                await asyncio.to_thread(bkp.auto, BACKUP)
             if time.time() - last_purge > 3600:
                 last_purge = time.time()
                 await asyncio.to_thread(purge_old)
@@ -596,6 +652,7 @@ class NoteIn(BaseModel):
     ink: int = Field(0, ge=0, le=3)         # 0 black, 1 blue, 2 red, 3 green
     live: int = 0                           # 0 off, 1 sync every second while editing
     tags: list[str] = Field(default_factory=list, max_length=12)
+    folder: str = Field("", max_length=64)  # شناسه‌ی پوشه؛ خالی = «همه»
     pages: list[PageRef] = Field(default_factory=list, max_length=300)   # page order; contents go through /pages/{pid}
     # legacy fields: only read when importing old backups / talking to an old client
     type: str | None = None
@@ -625,6 +682,7 @@ def files_by_note(c, ids: list[str]) -> dict:
 
 def note_out(r, files: dict, pages: dict) -> dict:
     d = {k: r[k] for k in ("id", "title", "pinned", "color", "live", "remind_at", "repeat", "fired", "created", "updated", "deleted", "ink")}
+    d["folder"] = r["folder"] or ""
     d["tags"], d["files"], d["pages"] = json.loads(r["tags"] or "[]"), files.get(r["id"], []), pages.get(r["id"], [])
     return d
 
@@ -641,7 +699,36 @@ def list_notes(since: int = 0, _: str = Depends(auth)):
     with db() as c:
         rows = c.execute("SELECT * FROM notes WHERE updated>? ORDER BY updated", (since,)).fetchall()
         notes = notes_payload(c, rows)
-    return {"now": now_ms(), "notes": notes}
+        folders = [dict(r) for r in c.execute("SELECT id,name,sort,updated FROM folders WHERE deleted=0 ORDER BY sort,created")]
+    return {"now": now_ms(), "notes": notes, "folders": folders}
+
+
+# ---------- پوشه‌ها (۲.۲) ----------
+class FolderIn(BaseModel):
+    name: str = Field("", max_length=40)
+    sort: int = 0
+
+
+@app.put("/api/folders/{fid}")
+def put_folder(fid: str, f: FolderIn, _: str = Depends(auth)):
+    name = f.name.strip()
+    if not NID_RE.fullmatch(fid) or not name:
+        raise HTTPException(400, "نام پوشه خالی است")
+    t = now_ms()
+    with db() as c:
+        c.execute("INSERT INTO folders(id,name,sort,created,updated,deleted) VALUES(?,?,?,?,?,0) ON CONFLICT(id) DO UPDATE SET "
+                  "name=excluded.name,sort=excluded.sort,updated=excluded.updated,deleted=0", (fid, name, f.sort, t, t))
+    return {"updated": t}
+
+
+@app.delete("/api/folders/{fid}")
+def delete_folder(fid: str, _: str = Depends(auth)):
+    """حذف پوشه یادداشت‌ها را پاک نمی‌کند؛ آن‌ها به «همه» برمی‌گردند."""
+    t = now_ms()
+    with db() as c:
+        c.execute("UPDATE notes SET folder='', updated=? WHERE folder=?", (t, fid))
+        c.execute("UPDATE folders SET deleted=1, updated=? WHERE id=?", (t, fid))
+    return {"ok": True, "updated": t}
 
 
 NID_RE = re.compile(r"[A-Za-z0-9_-]{8,64}")
@@ -658,7 +745,8 @@ def write_note(c, nid: str, n: NoteIn, t: int):
         "color=excluded.color,live=excluded.live,remind_at=excluded.remind_at,repeat=excluded.repeat,fired=excluded.fired,"
         "updated=excluded.updated,deleted=0",
         (nid, n.title, int(bool(n.pinned)), n.color, int(bool(n.live)), n.remind_at, n.repeat, fired, old["created"] if old else t, t))
-    c.execute("UPDATE notes SET ink=?, tags=? WHERE id=?", (n.ink, json.dumps(tags, ensure_ascii=False), nid))
+    folder = n.folder if n.folder and c.execute("SELECT 1 FROM folders WHERE id=? AND deleted=0", (n.folder,)).fetchone() else ""
+    c.execute("UPDATE notes SET ink=?, tags=?, folder=? WHERE id=?", (n.ink, json.dumps(tags, ensure_ascii=False), folder, nid))
     legacy = legacy_pages(n.type, n.body, n.items, n.strokes) if n.type in ("text", "list", "sketch") else None
     reconcile_pages(c, nid, n.pages, t, legacy)
     reindex(c, nid)
@@ -686,10 +774,27 @@ def put_page(nid: str, pid: str, p: PageIn, _: str = Depends(auth)):
     with db() as c:
         if not c.execute("SELECT 1 FROM pages WHERE id=? AND note_id=?", (pid, nid)).fetchone():
             raise HTTPException(404, "page not found")
+        snapshot_page(c, pid, t=t)                      # نسخه‌ی قبل از این ذخیره (حداکثر هر ۱۰ دقیقه)
         c.execute("UPDATE pages SET kind=?, data=?, updated=? WHERE id=?", (p.kind, page_data_json(p.kind, p.blocks, p.strokes, p.bg, p.stamp, p.marks), t, pid))
         c.execute("UPDATE notes SET updated=? WHERE id=?", (t, nid))
         reindex(c, nid)
     return {"updated": t}
+
+
+@app.get("/api/notes/{nid}/pages/{pid}/versions")
+def page_versions(nid: str, pid: str, _: str = Depends(auth)):
+    with db() as c:
+        rows = c.execute("SELECT id,kind,data,created FROM page_versions WHERE note_id=? AND page_id=? ORDER BY id", (nid, pid)).fetchall()
+    return {"versions": [{"id": r["id"], "kind": r["kind"], "created": r["created"], **json.loads(r["data"] or "{}")} for r in rows]}
+
+
+@app.post("/api/notes/{nid}/pages/{pid}/snapshot")
+def page_snapshot(nid: str, pid: str, _: str = Depends(auth)):
+    """قبل از کارهای مخرب (پاک کردن همه، برگرداندن نسخه) از وضعیت فعلی روی سرور نسخه می‌گیرد."""
+    with db() as c:
+        if not c.execute("SELECT 1 FROM pages WHERE id=? AND note_id=?", (pid, nid)).fetchone():
+            raise HTTPException(404, "page not found")
+        return {"saved": snapshot_page(c, pid, force=True)}
 
 
 @app.delete("/api/notes/{nid}")
@@ -707,6 +812,9 @@ def purge_notes(c, ids):
                 (UPLOADS / (f["id"] + suffix)).unlink(missing_ok=True)
         c.execute("DELETE FROM files WHERE note_id=?", (nid,))
         c.execute("DELETE FROM pages WHERE note_id=?", (nid,))
+        c.execute("DELETE FROM page_versions WHERE note_id=?", (nid,))
+        c.execute("DELETE FROM tasks WHERE note_id=?", (nid,))
+        c.execute("DELETE FROM shares WHERE note_id=?", (nid,))
         c.execute("DELETE FROM fts WHERE id=?", (nid,))
         c.execute("DELETE FROM notes WHERE id=?", (nid,))
 
@@ -894,6 +1002,12 @@ def md_of(n: dict) -> str:
                 out.append("\n".join(mark(i, it) + str(it.get("text", "")) for i, it in enumerate(b.get("items", []))))
             elif b.get("t") == "text":
                 out.append(("## " if b.get("s") == "h" else "") + str(b.get("v", "")))
+            elif b.get("t") == "table" and b.get("rows"):
+                rows = [[str(x).replace("|", "/").replace("\n", " ") for x in r] for r in b["rows"] if isinstance(r, list)]
+                if rows:
+                    w = max(len(r) for r in rows)
+                    rows = [r + [""] * (w - len(r)) for r in rows]
+                    out.append("\n".join(["| " + " | ".join(rows[0]) + " |", "|" + " --- |" * w] + ["| " + " | ".join(r) + " |" for r in rows[1:]]))
             elif b.get("t") == "img":
                 out.append("(عکس: %s)" % str(b.get("name", "")))
             elif b.get("t") == "mark":
@@ -982,6 +1096,240 @@ async def import_backup(file: UploadFile = File(...), _: str = Depends(auth)):
     except Exception:
         raise HTTPException(400, "فایل بکاپ معتبر نیست")
     return {"imported": await asyncio.to_thread(_import, z, data)}
+
+
+# ---------- کارهای جلسه (۲.۵) ----------
+class TaskIn(BaseModel):
+    note_id: str = Field(max_length=64)
+    page_id: str = Field("", max_length=64)
+    block_id: str = Field("", max_length=64)
+    text: str = Field("", max_length=500)
+    owner: str = Field("", max_length=80)
+    due: int | None = None
+    status: str = Field("todo", max_length=10)
+    fid: str = Field("", max_length=64)       # فایل ضبط (اگر کار از جایی از جلسه‌ی ضبط‌شده ساخته شده)
+    at: int | None = None                     # لحظه‌ی صدا (میلی‌ثانیه)
+
+
+def task_out(r) -> dict:
+    return {k: r[k] for k in ("id", "note_id", "page_id", "block_id", "text", "owner", "due", "status", "fid", "at", "created", "updated")} | {"title": r["ntitle"] if "ntitle" in r.keys() else ""}
+
+
+@app.get("/api/tasks")
+def list_tasks(_: str = Depends(auth)):
+    with db() as c:
+        rows = c.execute("SELECT t.*, n.title AS ntitle FROM tasks t JOIN notes n ON n.id=t.note_id WHERE n.deleted=0 ORDER BY t.created").fetchall()
+    return {"now": now_ms(), "tasks": [task_out(r) for r in rows]}
+
+
+@app.put("/api/tasks/{tid}")
+def put_task(tid: str, b: TaskIn, _: str = Depends(auth)):
+    if not NID_RE.fullmatch(tid):
+        raise HTTPException(400, "bad id")
+    status = b.status if b.status in ("todo", "doing", "done") else "todo"
+    t = now_ms()
+    with db() as c:
+        if not c.execute("SELECT 1 FROM notes WHERE id=? AND deleted=0", (b.note_id,)).fetchone():
+            raise HTTPException(404, "یادداشت پیدا نشد")
+        old = c.execute("SELECT due, fired FROM tasks WHERE id=?", (tid,)).fetchone()
+        fired = old["fired"] if old and old["due"] == b.due else 0       # موعد عوض شد => دوباره یادآوری شود
+        c.execute("INSERT INTO tasks(id,note_id,page_id,block_id,text,owner,due,status,fired,fid,at,created,updated) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) "
+                  "ON CONFLICT(id) DO UPDATE SET page_id=excluded.page_id,block_id=excluded.block_id,text=excluded.text,owner=excluded.owner,due=excluded.due,"
+                  "status=excluded.status,fired=?,fid=excluded.fid,at=excluded.at,updated=excluded.updated",
+                  (tid, b.note_id, b.page_id, b.block_id, b.text.strip(), b.owner.strip(), b.due, status, fired, b.fid, b.at, t, t, fired))
+    return {"updated": t}
+
+
+@app.delete("/api/tasks/{tid}")
+def delete_task(tid: str, _: str = Depends(auth)):
+    with db() as c:
+        c.execute("DELETE FROM tasks WHERE id=?", (tid,))
+    return {"ok": True}
+
+
+@app.post("/api/tasks/{tid}/snooze")
+def snooze_task(tid: str, b: Snooze, _: str = Depends(auth)):
+    with db() as c:
+        c.execute("UPDATE tasks SET due=?, fired=0, updated=? WHERE id=?", (now_ms() + max(1, min(b.minutes, 1440)) * 60_000, now_ms(), tid))
+    return {"ok": True}
+
+
+# ---------- لینک اشتراک فقط‌خواندنی (۲.۵) ----------
+# توکن ۲۵۶ بیتی تصادفی؛ فقط هشِ آن ذخیره می‌شود (پس بعد از ساخت قابل نمایش نیست، فقط باطل می‌شود).
+# دسترسی فقط خواندن، فقط همان یادداشت (فایل‌ها هم فقط اگر داخل همان یادداشت باشند)، رمز اختیاری، انقضا، باطل‌کردن.
+SHARE_COOKIE_H = 12 * 3600
+SHARE_HEADERS = {"Cache-Control": "no-store", "X-Robots-Tag": "noindex, nofollow", "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff",
+                 "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; "
+                                            "font-src 'self' https://fonts.gstatic.com; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"}
+
+
+class ShareIn(BaseModel):
+    days: int | None = Field(7, ge=1, le=365)     # None = بدون انقضا
+    password: str = Field("", max_length=100)
+
+
+def _share_key() -> bytes:
+    with db() as c:
+        r = c.execute("SELECT v FROM kv WHERE k='share_key'").fetchone()
+        if r:
+            return bytes.fromhex(r["v"])
+        k = os.urandom(32)
+        c.execute("INSERT INTO kv VALUES('share_key',?)", (k.hex(),))
+        return k
+
+
+def _share_sig(sid: str, exp: int) -> str:
+    return hmac.new(_share_key(), ("%s.%d" % (sid, exp)).encode(), hashlib.sha256).hexdigest()
+
+
+def _share_row(token: str):
+    if not re.fullmatch(r"[A-Za-z0-9_-]{30,64}", token or ""):
+        raise HTTPException(404)
+    with db() as c:
+        r = c.execute("SELECT s.*, n.deleted AS ndel FROM shares s JOIN notes n ON n.id=s.note_id WHERE s.token_hash=?", (sha(token),)).fetchone()
+    if not r or r["revoked"] or r["ndel"] or (r["expires"] and r["expires"] < now_ms()):
+        raise HTTPException(404)          # باطل، منقضی یا یادداشت در سطل زباله: یکسان «پیدا نشد»
+    return r
+
+
+def _share_unlocked(r, request: Request) -> bool:
+    if not r["pw"]:
+        return True
+    ck = request.cookies.get("sh_" + r["id"], "")
+    try:
+        exp, sig = ck.split(".", 1)
+        return int(exp) > now_ms() and hmac.compare_digest(sig, _share_sig(r["id"], int(exp)))
+    except Exception:
+        return False
+
+
+@app.post("/api/notes/{nid}/shares")
+def create_share(nid: str, b: ShareIn, request: Request, _: str = Depends(auth)):
+    t = now_ms()
+    with db() as c:
+        if not c.execute("SELECT 1 FROM notes WHERE id=? AND deleted=0", (nid,)).fetchone():
+            raise HTTPException(404, "یادداشت پیدا نشد")
+        token, sid = secrets.token_urlsafe(32), secrets.token_hex(6)
+        exp = t + b.days * 86_400_000 if b.days else None
+        c.execute("INSERT INTO shares(id,token_hash,note_id,created,expires,pw) VALUES(?,?,?,?,?,?)", (sid, sha(token), nid, t, exp, hash_pw(b.password) if b.password else ""))
+    return {"id": sid, "token": token, "path": "/s/" + token, "expires": exp, "has_pw": bool(b.password)}
+
+
+@app.get("/api/shares")
+def list_shares(_: str = Depends(auth)):
+    t = now_ms()
+    with db() as c:
+        rows = c.execute("SELECT s.id, s.note_id, s.created, s.expires, s.views, s.pw!='' AS has_pw, n.title FROM shares s JOIN notes n ON n.id=s.note_id "
+                         "WHERE s.revoked=0 AND n.deleted=0 AND (s.expires IS NULL OR s.expires>?) ORDER BY s.created DESC", (t,)).fetchall()
+    return {"shares": [dict(r) | {"has_pw": bool(r["has_pw"])} for r in rows]}
+
+
+@app.delete("/api/shares/{sid}")
+def revoke_share(sid: str, _: str = Depends(auth)):
+    with db() as c:
+        c.execute("UPDATE shares SET revoked=1 WHERE id=?", (sid,))
+    return {"ok": True}
+
+
+@app.get("/s/{token}")
+def share_page(token: str):
+    _share_row(token)
+    return FileResponse(WEB / "share.html", media_type="text/html", headers=SHARE_HEADERS)
+
+
+@app.get("/api/s/{token}")
+def share_data(token: str, request: Request):
+    r = _share_row(token)
+    if not _share_unlocked(r, request):
+        return JSONResponse({"locked": True}, headers=SHARE_HEADERS)
+    with db() as c:
+        c.execute("UPDATE shares SET views=views+1 WHERE id=?", (r["id"],))
+        n = notes_payload(c, c.execute("SELECT * FROM notes WHERE id=?", (r["note_id"],)).fetchall())[0]
+    pages = []
+    for p in n["pages"]:
+        q = {k: v for k, v in p.items() if k not in ("marks",)}
+        pages.append(q)
+    files = [{"id": f["id"], "name": f["name"], "mime": f["mime"], "thumb": f.get("thumb", 0)} for f in n["files"] if not f["mime"].startswith("audio/")]
+    return JSONResponse({"locked": False, "title": n["title"], "updated": n["updated"], "color": n["color"], "pages": pages, "files": files, "expires": r["expires"]}, headers=SHARE_HEADERS)
+
+
+class Unlock(BaseModel):
+    password: str = Field(max_length=100)
+
+
+@app.post("/api/s/{token}/unlock")
+def share_unlock(token: str, b: Unlock, request: Request):
+    r = _share_row(token)
+    k = "s:%s:%s" % (client_ip(request), r["id"])
+    n, until = FAILS.get(k, (0, 0.0))
+    if until > time.time():
+        raise HTTPException(429, "تلاش‌های زیاد؛ چند دقیقه بعد دوباره امتحان کن")
+    ok = False
+    if r["pw"]:
+        salt = r["pw"].split("$")[0]
+        ok = hmac.compare_digest(hash_pw(b.password, bytes.fromhex(salt)), r["pw"])
+    if not ok:
+        n += 1
+        FAILS[k] = (n, time.time() + 600 if n >= 6 else 0.0)
+        raise HTTPException(403, "رمز درست نیست")
+    FAILS.pop(k, None)
+    exp = now_ms() + SHARE_COOKIE_H * 1000
+    resp = JSONResponse({"ok": True}, headers=SHARE_HEADERS)
+    resp.set_cookie("sh_" + r["id"], "%d.%s" % (exp, _share_sig(r["id"], exp)), max_age=SHARE_COOKIE_H, httponly=True, samesite="strict", path="/", secure=request.url.scheme == "https")
+    return resp
+
+
+@app.get("/api/s/{token}/f/{fid}")
+def share_file(token: str, fid: str, request: Request, thumb: int = 0):
+    r = _share_row(token)
+    if not _share_unlocked(r, request):
+        raise HTTPException(403)
+    with db() as c:
+        f = c.execute("SELECT * FROM files WHERE id=? AND note_id=?", (fid, r["note_id"])).fetchone()   # فقط پیوست‌های همین یادداشت
+    if not f or f["mime"].startswith("audio/"):
+        raise HTTPException(404)
+    h = {**SHARE_HEADERS, **_SAFE}
+    if thumb:
+        tp = Path(str(UPLOADS / fid) + ".thumb")
+        if f["thumb"] and tp.exists():
+            return FileResponse(tp, media_type="image/jpeg", headers=h)
+    kind = "inline" if f["mime"] in INLINE_MIME else "attachment"
+    return FileResponse(UPLOADS / fid, media_type=f["mime"], filename=f["name"], content_disposition_type=kind, headers=h)
+
+
+# ---------- بکاپ خودکار (نسخه‌ی ۱.۹) ----------
+@app.get("/api/backups")
+def backups_list(_: str = Depends(auth)):
+    items = bkp.list_backups(BACKUP)
+    return {"items": items, "dir": str(BACKUP.dir), "hour": BACKUP.hour, "keep": {"daily": BACKUP.keep_daily, "weekly": BACKUP.keep_weekly},
+            "last": items[0]["created"] if items else None}
+
+
+@app.post("/api/backups/run")
+def backups_run(_: str = Depends(auth)):
+    """دکمه‌ی «همین الان»."""
+    try:
+        return bkp.create(BACKUP, "manual")
+    except Exception as e:
+        raise HTTPException(500, "بکاپ ساخته نشد: %s" % e)
+
+
+@app.get("/api/backups/{name}")
+def backups_download(name: str, _: str = Depends(auth)):
+    if not bkp.NAME_RE.fullmatch(name) or not (BACKUP.dir / name).is_file():
+        raise HTTPException(404)
+    return FileResponse(BACKUP.dir / name, media_type="application/zip", filename=name, headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/backups/{name}/restore")
+def backups_restore(name: str, _: str = Depends(auth)):
+    """بازیابی؛ قبلش خودکار از وضعیت فعلی یک نسخه‌ی prerestore گرفته می‌شود."""
+    try:
+        return bkp.restore(BACKUP, name, reindex)
+    except FileNotFoundError:
+        raise HTTPException(404, "این بکاپ پیدا نشد")
+    except (ValueError, RuntimeError) as e:
+        raise HTTPException(400, str(e))
 
 
 # ---------- push subscriptions ----------

@@ -45,6 +45,8 @@ desktop.ini
 
 # Local folder
 /New folder/
+/tests/
+/web/vendor/
 Miuset161
 
 # Python build output

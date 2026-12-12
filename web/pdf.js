@@ -63,6 +63,22 @@ async function make(note, o) {
     await room(h + 24); g.drawImage(bmp, M + (CW - w) / 2, y + 8, w, h); y += h + 24; bmp.close && bmp.close();
   }
 
+  async function table(b) {   // جدول: ستون اول سمت راست (فارسی)، خطوط شبکه، ردیف جمع
+    const cols = b.rows[0].length, W = CW / cols, FS = '400 28px ' + FONT, LH = 42;
+    const body = b.rows.slice(), sums = b.sum && b.sum.some(Boolean) ? b.sum.map((on, c) => { if (!on) return ''; let t = 0, k = 0; b.rows.forEach(r => { const v = parseFloat(String(r[c]).replace(/[۰-۹]/g, d => '۰۱۲۳۴۵۶۷۸۹'.indexOf(d)).replace(/[,٬،\s]/g, '')); if (!isNaN(v)) { t += v; k++; } }); return k ? o.fa((Math.round(t * 1e6) / 1e6).toLocaleString('en-US')) : '—'; }) : null;
+    if (sums) body.push(sums);
+    for (let r = 0; r < body.length; r++) {
+      g.font = FS; const cells = body[r].map(t => lines(String(t), W - 20)), h = Math.max(...cells.map(l => l.length)) * LH + 14; await room(h + 2);
+      cells.forEach((ls, c) => {
+        const x = M + CW - (c + 1) * W; g.strokeStyle = '#9aa5a1'; g.lineWidth = 2; g.strokeRect(x, y, W, h);
+        if (sums && r === body.length - 1) { g.fillStyle = 'rgba(44,74,140,.08)'; g.fillRect(x + 1, y + 1, W - 2, h - 2); }
+        g.font = (sums && r === body.length - 1 ? '700 ' : '400 ') + '28px ' + FONT; g.fillStyle = INK; ls.forEach((l, i) => { const rtl = RTL.test(l); g.direction = rtl ? 'rtl' : 'ltr'; g.textAlign = rtl ? 'right' : 'left'; g.fillText(l, rtl ? x + W - 10 : x + 10, y + 7 + LH * (i + .72)); });
+      });
+      y += h;
+    }
+    y += 22;
+  }
+
   async function textPage(pg) {
     for (const b of pg.blocks) {
       if (b.t === 'text') {
@@ -87,6 +103,7 @@ async function make(note, o) {
         const c = document.createElement('canvas'); c.width = 360 * s; c.height = h; window.paintDraw(c.getContext('2d'), b, s, '#171c1d');
         g.drawImage(c, M, y + 8); y += h + 24;
       }
+      else if (b.t === 'table') await table(b);
       else if (b.t === 'img') await image(b);
       else if (b.t === 'mark') await para('▶ نشانه‌ی صدا ' + clock(b.at, fa), '400 24px ' + FONT, 40, 0, ACC);
     }
@@ -163,8 +180,8 @@ function build(jpgs) {
   obj(1, '<< /Type /Catalog /Pages 2 0 R >>');
   obj(2, '<< /Type /Pages /Kids [' + jpgs.map((_, i) => (3 + 3 * i) + ' 0 R').join(' ') + '] /Count ' + N + ' >>');
   jpgs.forEach((j, i) => {
-    const pg = 3 + 3 * i, im = pg + 1, ct = pg + 2, content = 'q 595.28 0 0 841.89 0 0 cm /Im0 Do Q';
-    obj(pg, '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595.28 841.89] /Resources << /XObject << /Im0 ' + im + ' 0 R >> >> /Contents ' + ct + ' 0 R >>');
+    const pg = 3 + 3 * i, im = pg + 1, ct = pg + 2, PWd = (j.pw || 595.28).toFixed(2), PHt = (j.ph || 841.89).toFixed(2), content = 'q ' + PWd + ' 0 0 ' + PHt + ' 0 0 cm /Im0 Do Q';
+    obj(pg, '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ' + PWd + ' ' + PHt + '] /Resources << /XObject << /Im0 ' + im + ' 0 R >> >> /Contents ' + ct + ' 0 R >>');
     offs[im] = len;
     push(im + ' 0 obj\n<< /Type /XObject /Subtype /Image /Width ' + j.w + ' /Height ' + j.h + ' /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ' + j.bytes.length + ' >>\nstream\n');
     push(j.bytes); push('\nendstream\nendobj\n');
@@ -176,5 +193,5 @@ function build(jpgs) {
   return new Blob(parts, { type: 'application/pdf' });
 }
 
-window.NotesPDF = { make };
+window.NotesPDF = { make, fromJpegs: build };   // fromJpegs([{w,h,pw?,ph?,bytes}]): pw/ph اندازه‌ی صفحه به پوینت (پیش‌فرض A4)
 })();
